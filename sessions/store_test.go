@@ -17,16 +17,22 @@ var client *redis.Client
 var secret = []byte("ot4EvohHaeSeeshoo1eih7oow0FooWee")
 var scheme = "Test"
 
+// newRedisClient connects to REDIS_TEST_URL, defaulting to db 15 on a local
+// Redis without a password. Tests flush the db, so keep it to tests.
 func newRedisClient(ctx context.Context) (*redis.Client, error) {
-	client := redis.NewClient(&redis.Options{
-		Username: "default",
-		Password: "iP6tim0naosoohei",
-		Addr:     "localhost:6379",
-		DB:       0,
-	})
+	url := os.Getenv("REDIS_TEST_URL")
+	if url == "" {
+		url = "redis://localhost:6379/15"
+	}
+
+	opts, err := redis.ParseURL(url)
+	if err != nil {
+		return nil, err
+	}
+	client := redis.NewClient(opts)
 
 	// test the connection
-	_, err := client.Ping(ctx).Result()
+	_, err = client.Ping(ctx).Result()
 
 	return client, err
 }
@@ -44,7 +50,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 
-	sharedTestStore = tokens.NewStore(client, secret)
+	sharedTestStore = tokens.NewStore(client)
 
 	defer os.Exit(m.Run())
 
@@ -92,7 +98,7 @@ func TestFromAuth(t *testing.T) {
 	t.Run("loads bearer session from auth header", func(t *testing.T) {
 		defer flushRedis(context.TODO(), t)
 
-		token, err := sharedTestStore.Commission(context.TODO(), time.Minute, "key", session{"Premium"})
+		token, err := sharedTestStore.Commission(context.TODO(), "key", session{"Premium"}, time.Minute)
 		if err != nil {
 			t.Fatal(err)
 		}

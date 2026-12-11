@@ -93,9 +93,10 @@ func NewManager(store tokens.Store, secret []byte, config Config) *Manager {
 	}
 }
 
-// NewSession creates a new stateful session with the given sessionID
-func (m *Manager) NewSession(ctx context.Context, sessionID string, v any) (string, error) {
-	return m.store.Commission(ctx, m.cookieTimeout, sessionID, v)
+// NewSession starts a new stateful session for key (e.g. a user ID) and returns
+// its token. The key's other sessions, say on another device, keep working.
+func (m *Manager) NewSession(ctx context.Context, key string, v any) (string, error) {
+	return m.store.Commission(ctx, key, v, m.cookieTimeout)
 }
 
 // NewHeadlessSession creates a new stateless session token

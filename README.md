@@ -39,7 +39,7 @@ func main() {
     redis  := redis.NewClient(&redis.Options{Addr: "localhost:6379"})
     secret := []byte("at-least-32-bytes-long-secret!!!")
 
-    tokenStore := tokens.NewStore(redis, secret)
+    tokenStore := tokens.NewStore(redis)
     sessions   := sessions.NewManager(tokenStore, secret, sessions.Config{
         IsProduction:   env.Environment == "production",
         BearerDuration: 24 * time.Hour,
@@ -96,7 +96,7 @@ func login(m *sessions.Manager) http.HandlerFunc {
         sess := UserSession{UserID: user.ID, Role: user.Role}
 
         // Cookie-based
-        token, err := m.NewSession(r.Context(), user.Email, sess)
+        token, err := m.NewSession(r.Context(), fmt.Sprint(user.ID), sess)
         m.ToCookie(w, token, "/")
 
         // Bearer-based (same call, different transport)
@@ -291,7 +291,7 @@ func NewManager(store tokens.Store, secret []byte, config Config) *Manager
 
 | Method | Description |
 |---|---|
-| `NewSession(ctx, sessionID, v) (string, error)` | Creates a Redis-backed token keyed by `sessionID` |
+| `NewSession(ctx, key, v) (string, error)` | Starts a new Redis-backed session for `key`; its other sessions keep working |
 | `NewHeadlessSession(v) (string, error)` | Creates a stateless JWE token |
 | `ToCookie(w, token, path)` | Writes token to a secure cookie |
 | `ToAuth(w, token, isHeadless)` | Writes token to `Authorization` header |
@@ -307,24 +307,26 @@ func NewManager(store tokens.Store, secret []byte, config Config) *Manager
 
 ### `tokens`
 
-Redis-backed token store with HMAC-SHA256 signing. Token is derived from the key, so the same key always produces the same token.
+Session store on Redis 6.2 or newer. Every session gets a fresh token (32 random bytes as 64 hex characters), and a key such as a user ID can have many live sessions at once, one per sign-in. Besides each token, the store keeps a set of the key's live tokens under `anansi:session:<key>`.
 
 ```go
-func NewStore(r *redis.Client, secret []byte) Store
+func NewStore(r *redis.Client) Store
 ```
 
 **Store interface:**
 
 | Method | Description |
 |---|---|
-| `Commission(ctx, ttl, key, v) (string, error)` | Creates a token for `key`, stores `v` with the given TTL |
-| `Peek(ctx, token, v) error` | Reads token data without changing TTL |
-| `Extend(ctx, token, ttl, v) error` | Reads data and resets TTL to `ttl` |
-| `Reset(ctx, key, v) error` | Updates token data while preserving existing TTL |
-| `Decommission(ctx, token, v) error` | Reads data and deletes the token |
-| `Revoke(ctx, key) error` | Deletes token by key without reading data |
+| `Commission(ctx, key, v, ttl) (string, error)` | Starts a new session for `key` holding `v`; the key's other sessions keep working |
+| `Peek(ctx, token, v) error` | Reads the session's data without changing its lifetime |
+| `Extend(ctx, token, ttl, v) error` | Reads the data and gives the session a new lifetime of `ttl` from now |
+| `Reset(ctx, key, v) error` | Replaces the data of every live session of `key`, keeping their lifetimes; no-op if none |
+| `Decommission(ctx, token, v) error` | Reads the data and ends that one session |
+| `Revoke(ctx, key) error` | Ends every session of `key` ("sign out everywhere"); no-op if none |
 
-**Error:** `ErrTokenNotFound`
+For one session per key, call `Revoke` before `Commission`.
+
+**Error:** `ErrTokenNotFound` (from `Peek`, `Extend` and `Decommission`)
 
 ---
 
