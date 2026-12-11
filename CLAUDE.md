@@ -16,7 +16,6 @@
 ├── api/                    # API utilities and middleware
 │   ├── error.go           # HTTP error handling structures
 │   ├── middleware.go      # Panic recovery and session middleware
-│   ├── request.go         # Request utilities
 │   ├── response.go        # Response utilities
 │   └── sessions.go        # Session management for API
 ├── ajax/                  # AJAX utilities
@@ -24,38 +23,26 @@
 │   └── req_id.go         # Request ID management
 ├── html/                  # HTML/template utilities
 │   ├── cookies.go        # Cookie management
-│   ├── files.go          # File serving utilities
-│   └── template.go       # Template rendering
+│   └── files.go          # File serving utilities
 ├── json/                  # JSON processing
 │   └── jsoniter.go       # Fast JSON marshaling/unmarshaling
 ├── jwt/                   # JWT token management
 │   └── jwt.go            # JWE token encoding/decoding
 ├── postgres/              # PostgreSQL utilities
-│   ├── errors.go         # Database error handling
 │   └── migrate.go        # Database migrations
 ├── requests/              # HTTP request processing
-│   ├── body.go           # Request body parsing
-│   ├── cors.go           # CORS handling
-│   ├── middleware.go     # Request middleware
-│   └── urlencoded.go     # URL-encoded form processing
+│   ├── body.go           # Request body reading
+│   └── middleware.go     # Request middleware
 ├── responses/             # HTTP response utilities
-│   ├── middleware.go     # Response middleware
-│   ├── send.go           # Response sending utilities
-│   └── writer.go         # Response writer utilities
+│   └── send.go           # Response sending utilities
 ├── sessions/              # Session management
 │   └── store.go          # Session store implementation
 ├── tokens/                # Token management
 │   └── redis_store.go    # Redis-based token storage
-├── webpack/               # Webpack integration
-│   └── webpack.go        # Asset management
 ├── env.go                 # Environment configuration
 ├── http.go                # HTTP utilities
 ├── logging.go             # Logging configuration
-├── rand.go                # Random number generation
-├── sealbox.go             # Encryption utilities
-├── server.go              # Server utilities with graceful shutdown
-├── slugs.go               # URL slug generation
-└── time.go                # Time utilities
+└── server.go              # Server utilities with graceful shutdown
 ```
 
 ## Key Features & Components
@@ -79,8 +66,7 @@
 - **Secure by default**: Requires minimum 32-byte secrets
 
 ### 4. Request/Response Processing (`requests/`, `responses/`)
-- **Body parsing**: JSON and URL-encoded form parsing
-- **CORS support**: Built-in CORS middleware
+- **Body reading**: Read a request body without consuming it
 - **Response utilities**: Standardized response sending
 - **Middleware chain**: Composable request/response middleware
 
