@@ -51,7 +51,7 @@ func receiveRouter(seen *Caller[testUser], mw ...func(http.Handler) http.Handler
 	return r
 }
 
-func mintSystemToken(t *testing.T, secret []byte, kid string, claims any) string {
+func mintServiceToken(t *testing.T, secret []byte, kid string, claims any) string {
 	t.Helper()
 	token, err := jwt.Encode(secret, time.Minute, claims, kid)
 	if err != nil {
@@ -75,7 +75,7 @@ func TestReceive(t *testing.T) {
 		var seen Caller[testUser]
 		res := serve(receiveRouter(&seen), "")
 
-		if res.Code != http.StatusOK || seen.System != "" || seen.User != nil {
+		if res.Code != http.StatusOK || seen.Service != "" || seen.User != nil {
 			t.Errorf("expected 200 and no caller, got %d and %+v", res.Code, seen)
 		}
 	})
@@ -84,44 +84,44 @@ func TestReceive(t *testing.T) {
 		var seen Caller[testUser]
 		serve(receiveRouter(&seen), "Bearer ada")
 
-		if seen.System != "" || seen.User == nil || seen.User.Name != "Ada" {
-			t.Errorf("expected user Ada and no system, got %+v", seen)
+		if seen.Service != "" || seen.User == nil || seen.User.Name != "Ada" {
+			t.Errorf("expected user Ada and no service, got %+v", seen)
 		}
 	})
 
-	t.Run("gets the service and its user from a system token", func(t *testing.T) {
-		token := mintSystemToken(t, billingKey, "billing", map[string]any{
+	t.Run("gets the service and its user from a service token", func(t *testing.T) {
+		token := mintServiceToken(t, billingKey, "billing", map[string]any{
 			"service": "billing", "user": testUser{2, "Grace"},
 		})
 
 		var seen Caller[testUser]
 		serve(receiveRouter(&seen), "anansi "+token) // scheme is case-insensitive
 
-		if seen.System != "billing" || seen.User == nil || seen.User.Name != "Grace" {
+		if seen.Service != "billing" || seen.User == nil || seen.User.Name != "Grace" {
 			t.Errorf("expected billing acting for Grace, got %+v", seen)
 		}
 	})
 
-	t.Run("gets just the service from a system token without user", func(t *testing.T) {
-		token := mintSystemToken(t, ordersKey, "orders", map[string]any{"service": "orders"})
+	t.Run("gets just the service from a service token without user", func(t *testing.T) {
+		token := mintServiceToken(t, ordersKey, "orders", map[string]any{"service": "orders"})
 
 		var seen Caller[testUser]
 		serve(receiveRouter(&seen), "Anansi "+token)
 
-		if seen.System != "orders" || seen.User != nil {
+		if seen.Service != "orders" || seen.User != nil {
 			t.Errorf("expected orders and no user, got %+v", seen)
 		}
 	})
 
 	for name, token := range map[string]func(t *testing.T) string{
 		"a service using another service's key id": func(t *testing.T) string {
-			return mintSystemToken(t, billingKey, "billing", map[string]any{"service": "orders"})
+			return mintServiceToken(t, billingKey, "billing", map[string]any{"service": "orders"})
 		},
 		"a token naming no service": func(t *testing.T) string {
-			return mintSystemToken(t, billingKey, "billing", map[string]any{})
+			return mintServiceToken(t, billingKey, "billing", map[string]any{})
 		},
 		"an unknown key id": func(t *testing.T) string {
-			return mintSystemToken(t, billingKey, "payroll", map[string]any{"service": "payroll"})
+			return mintServiceToken(t, billingKey, "payroll", map[string]any{"service": "payroll"})
 		},
 		"garbage": func(t *testing.T) string { return "not.a.token" },
 	} {
@@ -174,17 +174,17 @@ func TestRequireUser(t *testing.T) {
 	}
 }
 
-func TestRequireSystem(t *testing.T) {
+func TestRequireService(t *testing.T) {
 	var seen Caller[testUser]
-	h := receiveRouter(&seen, RequireSystem)
+	h := receiveRouter(&seen, RequireService)
 
 	if res := serve(h, "Bearer ada"); res.Code != http.StatusUnauthorized {
 		t.Errorf("expected a user's session to get 401, got %d", res.Code)
 	}
 
-	token := mintSystemToken(t, billingKey, "billing", map[string]any{"service": "billing"})
+	token := mintServiceToken(t, billingKey, "billing", map[string]any{"service": "billing"})
 	if res := serve(h, "Anansi "+token); res.Code != http.StatusOK {
-		t.Errorf("expected a system token to get 200, got %d", res.Code)
+		t.Errorf("expected a service token to get 200, got %d", res.Code)
 	}
 }
 
@@ -195,7 +195,7 @@ func TestReceiveLogsCallerService(t *testing.T) {
 	r.Use(requests.AttachLogger(zerolog.New(logOut)), requests.Log)
 	r.Mount("/", receiveRouter(new(Caller[testUser])))
 
-	token := mintSystemToken(t, billingKey, "billing", map[string]any{"service": "billing"})
+	token := mintServiceToken(t, billingKey, "billing", map[string]any{"service": "billing"})
 	serve(r, "Anansi "+token)
 
 	lines := bytes.Split(bytes.TrimSpace(logOut.Bytes()), []byte("\n"))

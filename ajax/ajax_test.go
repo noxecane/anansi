@@ -24,8 +24,8 @@ type user struct {
 }
 
 type seen struct {
-	System string `json:"system"`
-	User   *user  `json:"user"`
+	Service string `json:"service"`
+	User    *user  `json:"user"`
 }
 
 func newTestClient() *Client {
@@ -41,7 +41,7 @@ func receiver(t *testing.T) *httptest.Server {
 	})
 	echo := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c := api.CallerOf[user](r.Context())
-		_ = json.NewEncoder(w).Encode(seen{c.System, c.User})
+		_ = json.NewEncoder(w).Encode(seen{c.Service, c.User})
 	})
 
 	server := httptest.NewServer(api.Recoverer("test")(receive(echo)))
@@ -83,7 +83,7 @@ func TestClient(t *testing.T) {
 
 	t.Run("names the service and no user outside a request", func(t *testing.T) {
 		s := call(t, client, context.Background(), server.URL)
-		if s.System != "booking" || s.User != nil {
+		if s.Service != "booking" || s.User != nil {
 			t.Errorf("expected booking without a user, got %+v", s)
 		}
 	})
@@ -105,7 +105,7 @@ func TestClient(t *testing.T) {
 		if err := json.NewDecoder(w.Body).Decode(&s); err != nil {
 			t.Fatal(err)
 		}
-		if s.System != "booking" || s.User == nil || s.User.Name != "Ada" {
+		if s.Service != "booking" || s.User == nil || s.User.Name != "Ada" {
 			t.Errorf("expected booking acting for Ada, got %+v", s)
 		}
 	})
@@ -124,7 +124,7 @@ func TestClient(t *testing.T) {
 
 	t.Run("For(nil) sends no user, even inside a request", func(t *testing.T) {
 		s := call(t, client.For(nil), withUser("Ada"), server.URL)
-		if s.System != "booking" || s.User != nil {
+		if s.Service != "booking" || s.User != nil {
 			t.Errorf("expected booking without a user, got %+v", s)
 		}
 	})
@@ -171,7 +171,7 @@ func TestRedirects(t *testing.T) {
 		defer same.Close()
 
 		s := call(t, client, context.Background(), same.URL+"/old")
-		if s.System != "booking" {
+		if s.Service != "booking" {
 			t.Errorf("expected the redirected request to be signed, got %+v", s)
 		}
 	})
@@ -247,7 +247,7 @@ func TestClientLogs(t *testing.T) {
 			t.Errorf("expected info and 200, got %s and %d", l.Level, l.Res.StatusCode)
 		}
 		if auth, _ := l.Req.Headers["authorization"].(string); !strings.HasPrefix(auth, "Service [REDACTED sha256:") {
-			t.Errorf("expected the system token fingerprinted, got %q", auth)
+			t.Errorf("expected the service token fingerprinted, got %q", auth)
 		}
 		if l.Req.Data["password"] != "[REDACTED]" || l.Res.Body["password"] != "[REDACTED]" {
 			t.Errorf("expected both bodies redacted, got %v and %v", l.Req.Data, l.Res.Body)
