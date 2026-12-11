@@ -21,66 +21,6 @@ type responseLog struct {
 	Error   string              `json:"error"`
 }
 
-func TestSuccess(t *testing.T) {
-	type message struct {
-		Name string `json:"name"`
-	}
-
-	router := chi.NewRouter()
-	name := faker.Name().Name()
-	logOut := &bytes.Buffer{}
-
-	router.Get("/", func(w http.ResponseWriter, r *http.Request) {
-		Success(r, w, message{name})
-	})
-
-	router.
-		With(requests.AttachLogger(zerolog.New(logOut).With().Logger())).
-		Get("/logged", func(w http.ResponseWriter, r *http.Request) {
-			Success(r, w, message{name})
-		})
-
-	t.Run("sends api response", func(t *testing.T) {
-		res := httptest.NewRecorder()
-		req := httptest.NewRequest("GET", "/", nil)
-		router.ServeHTTP(res, req)
-
-		var m message
-		err := json.Unmarshal(res.Body.Bytes(), &m)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		if res.Code != http.StatusOK {
-			t.Errorf("Expected the status code to be %d, got %d", http.StatusOK, res.Code)
-		}
-
-		if m.Name != name {
-			t.Errorf("Expected the name to be %s, got %s", name, m.Name)
-		}
-	})
-
-	t.Run("logs response", func(t *testing.T) {
-		req := httptest.NewRequest("GET", "/logged", nil)
-		router.ServeHTTP(httptest.NewRecorder(), req)
-
-		log := responseLog{}
-		_ = json.Unmarshal(logOut.Bytes(), &log)
-
-		if log.Status == 0 {
-			t.Error("Expected status code to be logged")
-		}
-
-		if log.Length == 0 {
-			t.Error("Expected response length to be logged")
-		}
-
-		if len(log.Headers) == 0 {
-			t.Error("Expected response headers to be logged")
-		}
-	})
-}
-
 func TestErr(t *testing.T) {
 	type metadata struct {
 		Name string `json:"name"`

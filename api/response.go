@@ -11,21 +11,6 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// Success sends a JSend success message with status code 200. It logs the response
-// if a zerolog.Logger is attached to the request.
-func Success(r *http.Request, w http.ResponseWriter, v interface{}) {
-	log := zerolog.Ctx(r.Context())
-	raw := getJSON(log, v)
-
-	responses.Send(w, http.StatusOK, raw)
-
-	log.Info().
-		Int("status", http.StatusOK).
-		Int("length", len(raw)).
-		Interface("response_headers", anansi.SimpleMap(w.Header())).
-		Msg("")
-}
-
 // Error sends a JSend error message. It logs the response if a zerolog.Logger is attached to the request.
 func Error(r *http.Request, w http.ResponseWriter, err Err) {
 	log := zerolog.Ctx(r.Context())
