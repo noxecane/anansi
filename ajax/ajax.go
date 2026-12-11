@@ -1,139 +1,116 @@
+// Package ajax calls other services. Every request carries a system token that
+// names this service and the user it acts for, which api.Receive reads on the
+// other side.
 package ajax
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 
 	"github.com/noxecane/anansi/api"
+	"github.com/noxecane/anansi/internal/caller"
 	"github.com/noxecane/anansi/json"
 	"github.com/noxecane/anansi/jwt"
 )
 
-var (
-	// ErrNoRequestID is returned when the parent request doesn't have a request ID
-	ErrNoRequestID = errors.New("no request id")
-	// ErrNoAuthentication is returned when there's no authentication information
-	// attached to the parent request
-	ErrNoAuthentication = errors.New("no authentication")
-)
-
+// Config says how a Client signs its requests.
 type Config struct {
-	// Secret should be a 32 byte array for generating headless tokens.
-	Secret []byte
-	// Service is the X-Origin-Service name to be appended for each request.
+	// Service is this service's name. Tokens carry it, and it is their key id,
+	// so receivers pick this service's key with it (see jwt.KeyMap).
 	Service string
-	// HeadlessScheme is the headless scheme used by the platform for inters-service requests
-	HeadlessScheme string
-	// HeadlessDuration is how long the headless tokens should last without
-	// expiring. Defaults to 1min
-	HeadlessDuration time.Duration
+	// Scheme of system tokens, as in "Authorization: <Scheme> <token>".
+	Scheme string
+	// Key is this service's 32-byte secret.
+	Key []byte
+	// Duration is how long a token lives. Each request gets a fresh token, so it
+	// only has to outlast transit and clock skew. Defaults to 10s.
+	Duration time.Duration
 }
 
-func NewClient(conf Config) Client {
-	if conf.Service == "" {
-		panic(errors.New("x-origins-service will be empty"))
-	}
-
-	if len(conf.Secret) == 0 || conf.HeadlessScheme == "" {
-		panic(errors.New("will not be able to generate headless tokens"))
-	}
-
-	// default headless sessions should last 1min
-	if conf.HeadlessDuration == 0 {
-		conf.HeadlessDuration = time.Minute
-	}
-
-	return Client{
-		serviceName:      conf.Service,
-		serviceSecret:    conf.Secret,
-		headlessScheme:   conf.HeadlessScheme,
-		headlessDuration: conf.HeadlessDuration,
-	}
-}
-
+// Client is an http.Client for calling other services. Use a plain http.Client
+// for anything else, so system tokens never reach third parties.
 type Client struct {
-	serviceSecret    []byte
-	serviceName      string
-	headlessScheme   string
-	headlessDuration time.Duration
+	http.Client
+	config Config
 }
 
-// NewRequest is a wrapper around http.NewRequest that proxies the authentication and enables
-// distributed tracing. Note this request lasts as long as the parent request.
-func (c *Client) NewRequest(r *http.Request, method, url string, body io.Reader) (*http.Request, error) {
-	reqId := r.Header.Get("X-Request-Id")
-	if reqId == "" {
-		return nil, ErrNoRequestID
+// NewClient creates a client whose requests act for the user of the request
+// being handled, as api.Receive put it in the request's context. Requests made
+// outside one act for no user.
+func NewClient(config Config) *Client {
+	if config.Service == "" || config.Scheme == "" || len(config.Key) == 0 {
+		panic(errors.New("ajax: Service, Scheme and Key are required"))
+	}
+	if config.Duration == 0 {
+		config.Duration = 10 * time.Second
 	}
 
-	auth := r.Header.Get("Authorization")
-	if auth == "" {
-		return nil, ErrNoAuthentication
-	}
-
-	req, err := http.NewRequestWithContext(r.Context(), method, url, body)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Set("X-Origin-Service", c.serviceName)
-	req.Header.Set("X-Request-Id", reqId)
-	req.Header.Set("Authorization", auth)
-
-	return req, nil
+	return newClient(config, signer{config: config, base: http.DefaultTransport})
 }
 
-// NewHeadlessRequest is like NewRequest but it replaces the request authentication mechanism with
-// an headless one, giving users control over what would pass for the session on the receiving server.
-func (c *Client) NewHeadlessRequest(r *http.Request, method, url string, session interface{}, body io.Reader) (*http.Request, error) {
-	reqId := r.Header.Get("X-Request-Id")
-	if reqId == "" {
-		return nil, ErrNoRequestID
-	}
-
-	token, err := jwt.Encode(c.serviceSecret, c.headlessDuration, session, "")
-	if err != nil {
-		return nil, errors.Join(err, errors.New("could not create headless token"))
-	}
-
-	req, err := http.NewRequestWithContext(r.Context(), method, url, body)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Set("X-Origin-Service", c.serviceName)
-	req.Header.Set("X-Request-Id", reqId)
-	req.Header.Set("Authorization", fmt.Sprintf("%s %s", c.headlessScheme, token))
-
-	return req, nil
+// For returns a client whose requests act for user, whatever request is being
+// handled; nil means no user. c is unchanged.
+func (c *Client) For(user any) *Client {
+	return newClient(c.config, signer{config: c.config, base: http.DefaultTransport, fixed: true, user: user})
 }
 
-// NewHeadlessRequest is like NewRequest but it replaces the request authentication mechanism with
-// an headless one, giving users control over what would pass for the session on the receiving server.
-func (c *Client) NewBaseRequest(ctx context.Context, method, url string, session interface{}, body io.Reader) (*http.Request, error) {
-	reqId := NextRequestID()
-
-	token, err := jwt.Encode(c.serviceSecret, c.headlessDuration, session, "")
-	if err != nil {
-		return nil, errors.Join(err, errors.New("could not create headless token"))
+func newClient(config Config, s signer) *Client {
+	return &Client{
+		config: config,
+		Client: http.Client{Transport: s, CheckRedirect: sameHost},
 	}
-
-	req, err := http.NewRequestWithContext(ctx, method, url, body)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Set("X-Origin-Service", c.serviceName)
-	req.Header.Set("X-Request-Id", reqId)
-	req.Header.Set("Authorization", fmt.Sprintf("%s %s", c.headlessScheme, token))
-
-	return req, nil
 }
 
+// sameHost refuses redirects to another host, which would otherwise get a
+// system token too.
+func sameHost(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("ajax: stopped after 10 redirects")
+	}
+	if req.URL.Host != via[0].URL.Host {
+		return fmt.Errorf("ajax: refused redirect to another host %q", req.URL.Host)
+	}
+	return nil
+}
+
+type claims struct {
+	Service string `json:"service"`
+	User    any    `json:"user,omitempty"`
+}
+
+// signer adds a fresh system token to each request it sends, redirects included.
+type signer struct {
+	config Config
+	base   http.RoundTripper
+	// fixed means user replaces the context's user
+	fixed bool
+	user  any
+}
+
+func (s signer) RoundTrip(req *http.Request) (*http.Response, error) {
+	user := s.user
+	if !s.fixed {
+		user = caller.From(req.Context()).User
+	}
+
+	token, err := jwt.Encode(s.config.Key, s.config.Duration, claims{s.config.Service, user}, s.config.Service)
+	if err != nil {
+		if req.Body != nil {
+			req.Body.Close()
+		}
+		return nil, fmt.Errorf("ajax: could not create system token: %w", err)
+	}
+
+	// a RoundTripper mustn't change the request it's given
+	signed := req.Clone(req.Context())
+	signed.Header.Set("Authorization", s.config.Scheme+" "+token)
+
+	return s.base.RoundTrip(signed)
+}
+
+// GetErr returns the api.Err in res if it failed (status 400 or above), else nil.
 func GetErr(res *http.Response) error {
 	if res.StatusCode < 400 {
 		return nil
@@ -146,11 +123,7 @@ func GetErr(res *http.Response) error {
 	return err
 }
 
-func GetResponse(res *http.Response, v interface{}) error {
-	err := json.NewDecoder(res.Body).Decode(v)
-	if err != nil {
-		return err
-	}
-
-	return nil
+// GetResponse decodes the JSON body of res into v.
+func GetResponse(res *http.Response, v any) error {
+	return json.NewDecoder(res.Body).Decode(v)
 }

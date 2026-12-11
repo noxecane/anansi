@@ -2,245 +2,189 @@ package ajax
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/noxecane/anansi/api"
+	"github.com/noxecane/anansi/internal/caller"
+	"github.com/noxecane/anansi/json"
 	"github.com/noxecane/anansi/jwt"
-	"github.com/segmentio/ksuid"
-	"syreclabs.com/go/faker"
 )
 
-var secret = []byte("ot4EvohHaeSeeshoo1eih7oow0FooWee")
+var key = []byte("ot4EvohHaeSeeshoo1eih7oow0FooWee")
 
-func TestNewRequest(t *testing.T) {
-	t.Run("sets the right headers", func(t *testing.T) {
-		auth := "Bearer " + faker.Lorem().Characters(32)
-		requestID := faker.Lorem().Characters(16)
-		service := faker.Company().Name()
+type user struct {
+	Name string `json:"name"`
+}
 
-		req := httptest.NewRequest("GEt", "/", nil)
-		req.Header.Set("Authorization", auth)
-		req.Header.Set("X-Request-ID", requestID)
+type seen struct {
+	System string `json:"system"`
+	User   *user  `json:"user"`
+}
 
-		client := NewClient(Config{
-			Secret:         secret,
-			Service:        service,
-			HeadlessScheme: "scheme",
-		})
+func newTestClient() *Client {
+	return NewClient(Config{Service: "booking", Scheme: "Service", Key: key})
+}
 
-		req2, err := client.NewRequest(req, "GET", "/internal", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+// receiver is a service that knows booking's key and answers with its caller.
+func receiver(t *testing.T) *httptest.Server {
+	t.Helper()
+	receive := api.Receive(api.ReceiveConfig[user]{
+		Scheme: "Service",
+		Keys:   jwt.KeyMap(map[string][]byte{"booking": key}),
+	})
+	echo := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c := api.CallerOf[user](r.Context())
+		_ = json.NewEncoder(w).Encode(seen{c.System, c.User})
+	})
 
-		if req2.Header.Get("X-Request-ID") != requestID {
-			t.Errorf("Expected request ID to be %s, got %s", requestID, req2.Header.Get("X-Request-ID"))
-		}
+	server := httptest.NewServer(api.Recoverer("test")(receive(echo)))
+	t.Cleanup(server.Close)
+	return server
+}
 
-		if req2.Header.Get("Authorization") != auth {
-			t.Errorf("Expected authorization header to be set to %s, got %s", auth, req2.Header.Get("Authorization"))
-		}
+func call(t *testing.T, client *Client, ctx context.Context, url string) seen {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
-		if req2.Header.Get("X-Origin-Service") != service {
-			t.Errorf("Expected origin service of request to be %s, got %s", service, req2.Header.Get("X-Origin-Service"))
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+
+	if err := GetErr(res); err != nil {
+		t.Fatalf("expected success, got %d: %v", res.StatusCode, err)
+	}
+
+	var s seen
+	if err := GetResponse(res, &s); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func withUser(name string) context.Context {
+	return caller.With(context.Background(), caller.Caller{User: &user{name}})
+}
+
+func TestClient(t *testing.T) {
+	server := receiver(t)
+	client := newTestClient()
+
+	t.Run("names the service and no user outside a request", func(t *testing.T) {
+		s := call(t, client, context.Background(), server.URL)
+		if s.System != "booking" || s.User != nil {
+			t.Errorf("expected booking without a user, got %+v", s)
 		}
 	})
 
-	t.Run("times out when parent request times out", func(t *testing.T) {
-		client := NewClient(Config{
-			Secret:         secret,
-			Service:        faker.Company().Name(),
-			HeadlessScheme: "scheme",
-		})
-
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			time.Sleep(time.Millisecond * 800)
-			_, _ = w.Write([]byte("too late"))
+	t.Run("acts for the user of the request being handled", func(t *testing.T) {
+		// a front service whose own Receive finds Ada, calling the receiver
+		front := api.Receive(api.ReceiveConfig[user]{
+			Scheme: "Service",
+			Keys:   jwt.Key(key),
+			User:   func(*http.Request) (*user, error) { return &user{"Ada"}, nil },
+		})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(call(t, client, r.Context(), server.URL))
 		}))
-		defer server.Close()
 
-		req := httptest.NewRequest("GEt", "/", nil)
-		req.Header.Set("Authorization", "Bearer "+faker.Lorem().Characters(32))
-		req.Header.Set("X-Request-ID", faker.Lorem().Characters(16))
+		w := httptest.NewRecorder()
+		front.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
 
-		ctx, cancel := context.WithTimeout(req.Context(), time.Millisecond*500)
-		defer cancel()
-		req = req.WithContext(ctx)
+		var s seen
+		if err := json.NewDecoder(w.Body).Decode(&s); err != nil {
+			t.Fatal(err)
+		}
+		if s.System != "booking" || s.User == nil || s.User.Name != "Ada" {
+			t.Errorf("expected booking acting for Ada, got %+v", s)
+		}
+	})
 
-		req2, err := client.NewRequest(req, "GET", server.URL, nil)
+	t.Run("For replaces the request's user and leaves the client alone", func(t *testing.T) {
+		s := call(t, client.For(&user{"Grace"}), withUser("Ada"), server.URL)
+		if s.User == nil || s.User.Name != "Grace" {
+			t.Errorf("expected Grace, got %+v", s.User)
+		}
+
+		s = call(t, client, withUser("Ada"), server.URL)
+		if s.User == nil || s.User.Name != "Ada" {
+			t.Errorf("expected the original client to act for Ada, got %+v", s.User)
+		}
+	})
+
+	t.Run("For(nil) sends no user, even inside a request", func(t *testing.T) {
+		s := call(t, client.For(nil), withUser("Ada"), server.URL)
+		if s.System != "booking" || s.User != nil {
+			t.Errorf("expected booking without a user, got %+v", s)
+		}
+	})
+
+	t.Run("is refused by a service that doesn't know its key", func(t *testing.T) {
+		stranger := NewClient(Config{Service: "stranger", Scheme: "Service", Key: key})
+
+		res, err := stranger.Get(server.URL)
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer res.Body.Close()
 
-		httpClient := server.Client()
-		_, err = httpClient.Do(req2)
-		if err == nil {
-			t.Fatal("Expected request to fail with error")
+		if res.StatusCode != http.StatusUnauthorized {
+			t.Errorf("expected 401, got %d", res.StatusCode)
 		}
+	})
 
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("Expected request to fail because deadline was exceeded, got %v", err)
+	t.Run("doesn't change the request it's given", func(t *testing.T) {
+		req, _ := http.NewRequest(http.MethodGet, server.URL, nil)
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+
+		if auth := req.Header.Get("Authorization"); auth != "" {
+			t.Errorf("expected no Authorization on the given request, got %q", auth)
 		}
 	})
 }
 
-func TestNewHeadlessRequest(t *testing.T) {
-	t.Run("sets the right headers", func(t *testing.T) {
-		type session struct{ User string }
+func TestRedirects(t *testing.T) {
+	server := receiver(t)
+	client := newTestClient()
 
-		requestID := faker.Lorem().Characters(16)
-		service := "user-service"
-		scheme := "Test"
-
-		req := httptest.NewRequest("GEt", "/", nil)
-		req.Header.Set("Authorization", "Bearer "+faker.Lorem().Characters(32))
-		req.Header.Set("X-Request-ID", requestID)
-
-		client := NewClient(Config{
-			Secret:         secret,
-			Service:        service,
-			HeadlessScheme: scheme,
+	t.Run("signs a redirect on the same host", func(t *testing.T) {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/old", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/new", http.StatusFound)
 		})
+		mux.Handle("/new", server.Config.Handler)
+		same := httptest.NewServer(mux)
+		defer same.Close()
 
-		sput := session{ksuid.New().String()}
-		req2, err := client.NewHeadlessRequest(req, "GET", "/internal", sput, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		if req2.Header.Get("X-Request-ID") != requestID {
-			t.Errorf("Expected request ID to be %s, got %s", requestID, req2.Header.Get("X-Request-ID"))
-		}
-
-		if req2.Header.Get("X-Origin-Service") != service {
-			t.Errorf("Expected origin service of request to be %s, got %s", service, req2.Header.Get("X-Origin-Service"))
-		}
-
-		header := strings.Fields(req2.Header.Get("Authorization"))
-		if header[0] != scheme {
-			t.Errorf("Expected authorisation scheme to be %s, got %s", scheme, header[0])
-		}
-
-		var sget session
-		if _, err := jwt.Decode(jwt.Key(client.serviceSecret), header[1], &sget); err != nil {
-			t.Fatal(err)
-		}
-		if sput.User != sget.User {
-			t.Errorf("Expected user ID in session to be %s, got %s", sput.User, sget.User)
+		s := call(t, client, context.Background(), same.URL+"/old")
+		if s.System != "booking" {
+			t.Errorf("expected the redirected request to be signed, got %+v", s)
 		}
 	})
 
-	t.Run("times out when parent request times out", func(t *testing.T) {
-		client := NewClient(Config{
-			Secret:         secret,
-			Service:        faker.Company().Name(),
-			HeadlessScheme: "scheme",
-		})
-
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			time.Sleep(time.Millisecond * 800)
-			_, _ = w.Write([]byte("too late"))
+	t.Run("refuses a redirect to another host", func(t *testing.T) {
+		elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, server.URL, http.StatusFound)
 		}))
-		defer server.Close()
+		defer elsewhere.Close()
 
-		req := httptest.NewRequest("GEt", "/", nil)
-		req.Header.Set("Authorization", "Bearer "+faker.Lorem().Characters(32))
-		req.Header.Set("X-Request-ID", faker.Lorem().Characters(16))
-
-		ctx, cancel := context.WithTimeout(req.Context(), time.Millisecond*500)
-		defer cancel()
-		req = req.WithContext(ctx)
-
-		req2, err := client.NewHeadlessRequest(req, "GET", server.URL, struct{}{}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		httpClient := server.Client()
-		_, err = httpClient.Do(req2)
+		res, err := client.Get(elsewhere.URL)
 		if err == nil {
-			t.Fatal("Expected request to fail with error")
+			res.Body.Close()
+			t.Fatal("expected the redirect to be refused")
 		}
-
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("Expected request to fail because deadline was exceeded, got %v", err)
-		}
-	})
-}
-
-func TestNewBaseRequest(t *testing.T) {
-	t.Run("sets the right headers", func(t *testing.T) {
-		type session struct{ User string }
-		client := NewClient(Config{
-			Secret:         secret,
-			Service:        "user-service",
-			HeadlessScheme: "Test",
-		})
-
-		sput := session{ksuid.New().String()}
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-
-		req, err := client.NewBaseRequest(ctx, "GET", "/internal", sput, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		if req.Header.Get("X-Request-ID") == "" {
-			t.Error("Expected request ID to be set")
-		}
-
-		if req.Header.Get("X-Origin-Service") != client.serviceName {
-			t.Errorf("Expected origin service of request to be %s, got %s", client.serviceName, req.Header.Get("X-Origin-Service"))
-		}
-
-		header := strings.Fields(req.Header.Get("Authorization"))
-		if header[0] != client.headlessScheme {
-			t.Errorf("Expected authorisation scheme to be %s, got %s", client.headlessScheme, header[0])
-		}
-
-		var sget session
-		if _, err := jwt.Decode(jwt.Key(client.serviceSecret), header[1], &sget); err != nil {
-			t.Fatal(err)
-		}
-		if sput.User != sget.User {
-			t.Errorf("Expected user ID in session to be %s, got %s", sput.User, sget.User)
-		}
-	})
-
-	t.Run("times out when parent request times out", func(t *testing.T) {
-		client := NewClient(Config{
-			Secret:         secret,
-			Service:        faker.Company().Name(),
-			HeadlessScheme: "scheme",
-		})
-
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			time.Sleep(time.Millisecond * 400)
-			_, _ = w.Write([]byte("too late"))
-		}))
-		defer server.Close()
-
-		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*200)
-		defer cancel()
-
-		req, err := client.NewBaseRequest(ctx, "GET", server.URL, struct{}{}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		httpClient := server.Client()
-		_, err = httpClient.Do(req)
-		if err == nil {
-			t.Fatal("Expected request to fail with error")
-		}
-
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("Expected request to fail because deadline was exceeded, got %v", err)
+		if !strings.Contains(err.Error(), "refused redirect to another host") {
+			t.Errorf("expected a refused redirect, got %v", err)
 		}
 	})
 }

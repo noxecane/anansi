@@ -189,36 +189,31 @@ http.SetCookie(w, ck)
 
 ### 5. Inter-service requests
 
-`ajax.Client` propagates request IDs and authentication across internal service calls.
-
-> **Note:** the headless requests below sign tokens without a `kid` and with whatever data you pass. `api.Receive` won't accept them until `ajax` mints [system tokens](#system-tokens).
+`ajax.Client` is an `http.Client` for calling your other services. Every request it sends carries a fresh [system token](#system-tokens) naming this service and the user it acts for: the user of the request being handled, taken from the context `api.Receive` set. A user's own session token never leaves the service it was issued to.
 
 ```go
 client := ajax.NewClient(ajax.Config{
-    Service:          "booking-service",
-    Secret:           []byte("shared-inter-service-secret!!!"),
-    HeadlessScheme:   "Service",
-    HeadlessDuration: time.Minute,
+    Service: "booking",              // the name receivers know this service's key by
+    Scheme:  "Service",
+    Key:     bookingKey,             // 32 bytes
 })
 
-// Proxy auth from the incoming request
-req, err := client.NewRequest(r, http.MethodGet, "http://payments-svc/invoices/42", nil)
+// In a handler: acts for the request's user. Pass the request's context.
+req, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, "http://payments/invoices/42", nil)
+res, err := client.Do(req)
 
-// Replace auth with a custom session for the downstream service
-type ServiceSession struct{ ServiceName string }
-req, err = client.NewHeadlessRequest(r, http.MethodPost, "http://notify-svc/send", ServiceSession{"booking"}, body)
+// In a job, or for someone else: act for a given user (nil for none)
+res, err = client.For(&UserSession{UserID: 7}).Do(req)
 
-// Originate a new request (no parent HTTP request)
-req, err = client.NewBaseRequest(ctx, http.MethodGet, "http://studio-svc/rooms", ServiceSession{"booking"}, nil)
-
-// Parse response
-res, _ := http.DefaultClient.Do(req)
+// Read the response
 if err := ajax.GetErr(res); err != nil {
     return err
 }
 var invoice Invoice
 ajax.GetResponse(res, &invoice)
 ```
+
+Use a plain `http.Client` for third-party APIs, so they never see a system token. The client refuses redirects to another host for the same reason.
 
 ---
 
@@ -389,21 +384,18 @@ Encrypted JWT (JWE, `dir` + A256GCM) in the same format as octonet's `jwt`, so G
 
 ### `ajax`
 
-Inter-service HTTP client that propagates request IDs and authentication.
+HTTP client for calling other services with [system tokens](#system-tokens).
 
 ```go
-func NewClient(conf Config) Client
+func NewClient(config Config) *Client
 ```
 
-**Config fields:** `Secret []byte`, `Service string`, `HeadlessScheme string`, `HeadlessDuration time.Duration` (default 1m)
+**Config fields:** `Service string` (sent in the token and used as its `kid`), `Scheme string`, `Key []byte` (32 bytes), `Duration time.Duration` (token lifetime, default 10s)
 
-**Client methods:**
-
-| Method | Description |
+| Function | Description |
 |---|---|
-| `NewRequest(r, method, url, body)` | Proxies `X-Request-Id` and `Authorization` from parent request |
-| `NewHeadlessRequest(r, method, url, session, body)` | Like `NewRequest` but replaces auth with a fresh JWE token |
-| `NewBaseRequest(ctx, method, url, session, body)` | Originates a new request with a generated request ID |
+| `Client` | Embeds `http.Client`: `Do`, `Get`, `Post`, `Timeout` work as usual. Signs every request, same-host redirects included |
+| `client.For(user) *Client` | A client acting for `user` whatever the context says; `nil` for no user. `client` is unchanged |
 | `GetErr(res) error` | Returns `api.Err` if response status >= 400, else nil |
 | `GetResponse(res, v) error` | Decodes response body into `v` |
 
