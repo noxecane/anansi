@@ -7,7 +7,6 @@ import (
 	"os"
 	"runtime"
 
-	"github.com/noxecane/anansi/sessions"
 	"github.com/rs/zerolog"
 )
 
@@ -54,20 +53,5 @@ func Recoverer(env string) func(http.Handler) http.Handler {
 		}
 
 		return http.HandlerFunc(fn)
-	}
-}
-
-func Headless(manager *sessions.Manager) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			type void struct{}
-			var empty void
-
-			// force a panic if you have to
-			LoadHeadless(manager, r, &empty)
-
-			// nothing to worry about
-			next.ServeHTTP(w, r)
-		})
 	}
 }

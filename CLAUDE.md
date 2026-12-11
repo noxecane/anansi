@@ -14,10 +14,10 @@
 ```
 /Users/arewasmac/code/anansi/
 ├── api/                    # API utilities and middleware
+│   ├── caller.go          # Receive/CallerOf: who made the request (user, service, both)
 │   ├── error.go           # HTTP error handling structures
-│   ├── middleware.go      # Panic recovery and session middleware
-│   ├── response.go        # Response utilities
-│   └── sessions.go        # Session management for API
+│   ├── middleware.go      # Panic recovery
+│   └── response.go        # Response utilities
 ├── ajax/                  # AJAX utilities
 │   ├── ajax.go           # AJAX request handling
 │   └── req_id.go         # Request ID management
@@ -48,12 +48,14 @@
 ## Key Features & Components
 
 ### 1. Session Management (`sessions/`)
-- **Multi-mode sessions**: Cookie, Bearer token, and Headless (API key) authentication
-- **Configurable timeouts**: Different timeout settings for different session types
+- **User sessions**: Cookie or bearer token, Redis-backed, many per key
+- **Configurable timeouts**: Separate lifetimes for cookie and bearer sessions
 - **Secure cookies**: Production-ready cookie security
-- **Token-based sessions**: Redis-backed stateful sessions with random tokens, many per key
+- **Resolver**: Plugs the manager into `api.Receive` as the source of users
 
-### 2. API Error Handling (`api/`)
+### 2. Callers and API Error Handling (`api/`)
+- **Caller**: `Receive` sets who made a request; a user, a service (system token, octonet format, `service` must match `kid`), or both
+- **Guards**: `RequireUser[U]`, `RequireSystem` answer 401
 - **Structured errors**: Custom `Err` type with HTTP status codes and structured data
 - **Panic recovery**: Middleware that handles panics gracefully
 - **Environment-aware**: Different error reporting for dev/test vs production
@@ -138,11 +140,11 @@ func Middleware() func(http.Handler) http.Handler {
 }
 ```
 
-### 2. Context-Based Session Management
-Sessions are loaded and managed through request context:
+### 2. Context-Based Callers
+`api.Receive` puts the caller in the request context; handlers read it:
 ```go
-// Loading sessions with automatic fallback
-err := manager.Load(r, &sessionData)
+caller := api.CallerOf[UserSession](r.Context())
+// caller.User (*UserSession, nil if none), caller.System (calling service, "" if none)
 ```
 
 ### 3. Structured Error Handling
@@ -178,14 +180,12 @@ err := anansi.LoadEnv(env) // loads from .env file and environment
 ### Session Configuration
 ```go
 config := sessions.Config{
-    IsProduction:     true,
-    HeadlessScheme:   "API",
-    BearerDuration:   time.Hour,
-    CookieDuration:   24 * time.Hour,
-    HeadlessDuration: 30 * time.Minute,
-    CookieKey:        "app_session",
+    IsProduction:   true,
+    BearerDuration: time.Hour,
+    CookieDuration: 24 * time.Hour,
+    CookieKey:      "app_session",
 }
-manager := sessions.NewManager(store, secret, config)
+manager := sessions.NewManager(store, config)
 ```
 
 ### Logging Setup
@@ -222,12 +222,16 @@ func main() {
     router := chi.NewRouter()
     router.Use(api.Recoverer(env.Environment))
     
-    // Session middleware
-    sessionManager := sessions.NewManager(tokenStore, secret, sessionConfig)
-    router.Use(api.Headless(sessionManager))
+    // Caller middleware: users from sessions, services from system tokens
+    sessionManager := sessions.NewManager(tokenStore, sessionConfig)
+    router.Use(api.Receive(api.ReceiveConfig[UserSession]{
+        Scheme: "Service",
+        Keys:   jwt.KeyMap(serviceKeys),
+        User:   sessions.Resolver[UserSession](sessionManager),
+    }))
     
     // Routes
-    router.Get("/api/v1/users", handleUsers)
+    router.With(api.RequireUser[UserSession]).Get("/api/v1/users", handleUsers)
     
     http.ListenAndServe(":8080", router)
 }
