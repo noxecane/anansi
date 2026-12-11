@@ -19,14 +19,22 @@ type SampleStruct struct {
 	User    string `json:"user_id"`
 }
 
+// newRedisClient connects to REDIS_TEST_URL, defaulting to db 15 on a local
+// Redis without a password. Tests flush the db, so keep it to tests.
 func newRedisClient() (*redis.Client, error) {
-	client := redis.NewClient(&redis.Options{
-		Addr: "localhost:6379",
-		DB:   0,
-	})
+	url := os.Getenv("REDIS_TEST_URL")
+	if url == "" {
+		url = "redis://localhost:6379/15"
+	}
+
+	opts, err := redis.ParseURL(url)
+	if err != nil {
+		return nil, err
+	}
+	client := redis.NewClient(opts)
 
 	// test the connection
-	_, err := client.Ping(ctx).Result()
+	_, err = client.Ping(ctx).Result()
 
 	return client, err
 }

@@ -25,6 +25,7 @@ jobs:
 
       - name: Build and test
         run: |
+          set -o pipefail
           go mod tidy
           go mod vendor
           go vet ./...

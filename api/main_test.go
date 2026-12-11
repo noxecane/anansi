@@ -21,10 +21,17 @@ const (
 func TestMain(m *testing.M) {
 	var err error
 
-	client := redis.NewClient(&redis.Options{
-		Addr: "localhost:6379",
-		DB:   0,
-	})
+	// REDIS_TEST_URL defaults to db 15 on a local Redis without a password
+	url := os.Getenv("REDIS_TEST_URL")
+	if url == "" {
+		url = "redis://localhost:6379/15"
+	}
+
+	opts, err := redis.ParseURL(url)
+	if err != nil {
+		panic(err)
+	}
+	client := redis.NewClient(opts)
 
 	// test the connection
 	_, err = client.Ping(context.Background()).Result()
@@ -35,6 +42,7 @@ func TestMain(m *testing.M) {
 	store = sessions.NewManager(
 		tokens.NewStore(client, []byte(secret)), []byte(secret), sessions.Config{
 			BearerDuration: time.Minute,
+			HeadlessScheme: scheme,
 		},
 	)
 
