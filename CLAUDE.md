@@ -51,7 +51,7 @@
 - **Multi-mode sessions**: Cookie, Bearer token, and Headless (API key) authentication
 - **Configurable timeouts**: Different timeout settings for different session types
 - **Secure cookies**: Production-ready cookie security
-- **Token-based sessions**: Redis-backed stateful sessions with HMAC signing
+- **Token-based sessions**: Redis-backed stateful sessions with random tokens, many per key
 
 ### 2. API Error Handling (`api/`)
 - **Structured errors**: Custom `Err` type with HTTP status codes and structured data
@@ -72,8 +72,8 @@
 
 ### 5. Token Storage (`tokens/`)
 - **Redis backend**: High-performance token storage
-- **Token lifecycle**: Commission, extend, peek, reset, decommission operations
-- **HMAC signing**: Secure token generation using HMAC-SHA256
+- **Token lifecycle**: Commission, peek, extend, reset, decommission, revoke operations
+- **Random tokens**: 32 random bytes per session; a key (e.g. a user) can hold many sessions
 - **TTL support**: Automatic token expiration
 
 ## Development Commands
@@ -206,7 +206,7 @@ The codebase follows Go testing conventions:
 
 1. **Secret Management**: JWT/session secrets must be at least 32 bytes
 2. **Secure Cookies**: Automatic secure/httpOnly flags in production
-3. **Token Signing**: HMAC-SHA256 for token integrity
+3. **Session Tokens**: 32 random bytes each, revocable per session or per key
 4. **Context Timeouts**: Built-in timeout handling for requests
 5. **Panic Recovery**: Graceful error handling prevents information leakage
 

@@ -40,7 +40,7 @@ func TestMain(m *testing.M) {
 	}
 
 	store = sessions.NewManager(
-		tokens.NewStore(client, []byte(secret)), []byte(secret), sessions.Config{
+		tokens.NewStore(client), []byte(secret), sessions.Config{
 			BearerDuration: time.Minute,
 			HeadlessScheme: scheme,
 		},

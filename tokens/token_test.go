@@ -3,20 +3,20 @@ package tokens
 import (
 	"context"
 	"os"
+	"regexp"
 	"testing"
 	"time"
 
 	"github.com/redis/go-redis/v9"
-	"syreclabs.com/go/faker"
 )
 
-var sharedTestStore Store
+var testStore Store
 var client *redis.Client
-var ctx = context.TODO()
+var ctx = context.Background()
 
-type SampleStruct struct {
-	Message string `json:"message"`
-	User    string `json:"user_id"`
+type profile struct {
+	Name string `json:"name"`
+	Role string `json:"role"`
 }
 
 // newRedisClient connects to REDIS_TEST_URL, defaulting to db 15 on a local
@@ -40,7 +40,8 @@ func newRedisClient() (*redis.Client, error) {
 }
 
 func flushRedis(t *testing.T) {
-	if _, err := client.FlushDB(ctx).Result(); err != nil {
+	t.Helper()
+	if err := client.FlushDB(ctx).Err(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -52,224 +53,251 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 
-	sharedTestStore = &store{redis: client, secret: []byte("mykeys")}
+	testStore = NewStore(client)
 
-	code := m.Run()
-
-	os.Exit(code)
+	os.Exit(m.Run())
 }
 
-func TestCommissionDecomission(t *testing.T) {
-	sample := SampleStruct{Message: faker.Lorem().Sentence(5), User: faker.Lorem().Word()}
-
-	defer flushRedis(t)
-
-	var token string
-	var err error
-
-	t.Run("the token is associated with the data", func(t *testing.T) {
-		if token, err = sharedTestStore.Commission(ctx, time.Second, sample.User, sample); err != nil {
-			t.Fatal(err)
-		}
-
-		if token == "" {
-			t.Error("Expected a token to be defined, got an empty string")
-		}
-
-		result := new(SampleStruct)
-		if err = sharedTestStore.Decommission(ctx, token, result); err != nil {
-			t.Fatal(err)
-		}
-
-		if result.Message != sample.Message {
-			t.Errorf("Expected message to be \"%s\", got \"%s\"", sample.Message, result.Message)
-		}
-	})
-
-	t.Run("the token expires after timeout", func(t *testing.T) {
-		if token, err = sharedTestStore.Commission(ctx, time.Second, sample.User, sample); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(time.Second)
-
-		if err = sharedTestStore.Decommission(ctx, token, &SampleStruct{}); err == nil && err == ErrTokenNotFound {
-			t.Errorf("Expected error to be thrown")
-		}
-	})
-
-	t.Run("decomission fails when random token is passed", func(t *testing.T) {
-		if err = sharedTestStore.Decommission(ctx, "token", &SampleStruct{}); err == nil && err == ErrTokenNotFound {
-			t.Errorf("Expected error to be thrown")
-		}
-	})
+func commission(t *testing.T, key string, v any, ttl time.Duration) string {
+	t.Helper()
+	token, err := testStore.Commission(ctx, key, v, ttl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
 }
 
-func TestCommissionExtend(t *testing.T) {
-	sample := SampleStruct{Message: "A sample message"}
+func expectGone(t *testing.T, token string) {
+	t.Helper()
+	if err := testStore.Peek(ctx, token, &profile{}); err != ErrTokenNotFound {
+		t.Errorf("expected ErrTokenNotFound, got %v", err)
+	}
+}
 
+func expectName(t *testing.T, token, name string) {
+	t.Helper()
+	var p profile
+	if err := testStore.Peek(ctx, token, &p); err != nil {
+		t.Fatal(err)
+	}
+	if p.Name != name {
+		t.Errorf("expected name %q, got %q", name, p.Name)
+	}
+}
+
+func TestCommission(t *testing.T) {
 	defer flushRedis(t)
 
-	var token string
-	var err error
-
-	t.Run("the token gets refreshed for an extra 300ms", func(t *testing.T) {
-		if token, err = sharedTestStore.Commission(ctx, time.Second, sample.User, sample); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(time.Millisecond * 800)
-
-		if err = sharedTestStore.Extend(ctx, token, time.Second, &SampleStruct{}); err != nil {
-			t.Fatal(err)
-		}
-
-		time.Sleep(time.Millisecond * 800)
-
-		result := new(SampleStruct)
-		if err = sharedTestStore.Decommission(ctx, token, result); err != nil {
-			t.Fatal(err)
-		}
-		if result.Message != sample.Message {
-			t.Errorf("Expected message to be \"%s\", got \"%s\"", sample.Message, result.Message)
+	t.Run("returns 32 random bytes as hex", func(t *testing.T) {
+		token := commission(t, "user-1", profile{Name: "Ada"}, time.Minute)
+		if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(token) {
+			t.Errorf("expected 64 hex characters, got %q", token)
 		}
 	})
 
-	t.Run("the token expires after original time plus refresh timeout", func(t *testing.T) {
-		if token, err = sharedTestStore.Commission(ctx, time.Second, sample.User, sample); err != nil {
+	t.Run("gives every sign-in its own token and keeps the others", func(t *testing.T) {
+		phone := commission(t, "user-2", profile{Name: "phone"}, time.Minute)
+		laptop := commission(t, "user-2", profile{Name: "laptop"}, time.Minute)
+
+		if phone == laptop {
+			t.Fatal("expected different tokens for the same key")
+		}
+		expectName(t, phone, "phone")
+		expectName(t, laptop, "laptop")
+	})
+
+	t.Run("keeps the index alive as long as its longest session", func(t *testing.T) {
+		commission(t, "user-3", profile{}, time.Minute)
+		commission(t, "user-3", profile{}, 10*time.Second)
+
+		ttl, err := client.PTTL(ctx, indexKey("user-3")).Result()
+		if err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(time.Millisecond * 100)
-
-		if err = sharedTestStore.Extend(ctx, token, time.Second, &SampleStruct{}); err != nil {
-			t.Fatal(err)
-		}
-
-		time.Sleep(time.Second)
-
-		if err = sharedTestStore.Decommission(ctx, token, &SampleStruct{}); err == nil && err == ErrTokenNotFound {
-			t.Errorf("Expected error to be thrown")
+		if ttl < 50*time.Second {
+			t.Errorf("expected the index to live about a minute, got %v", ttl)
 		}
 	})
 
-	t.Run("it's impossible to refresh an expired token", func(t *testing.T) {
-		if token, err = sharedTestStore.Commission(ctx, time.Second, sample.User, sample); err != nil {
+	t.Run("drops sessions that expired on their own from the index", func(t *testing.T) {
+		commission(t, "user-4", profile{}, 100*time.Millisecond)
+		time.Sleep(200 * time.Millisecond)
+		live := commission(t, "user-4", profile{}, time.Minute)
+
+		members, err := client.SMembers(ctx, indexKey("user-4")).Result()
+		if err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(time.Second)
-
-		if err = sharedTestStore.Extend(ctx, token, time.Second, &SampleStruct{}); err == nil && err == ErrTokenNotFound {
-			t.Errorf("Expected error to be thrown")
+		if len(members) != 1 || members[0] != live {
+			t.Errorf("expected only the live token in the index, got %v", members)
 		}
 	})
 }
 
-func TestCommissionPeek(t *testing.T) {
-	sample := SampleStruct{Message: "A sample message"}
-
+func TestPeek(t *testing.T) {
 	defer flushRedis(t)
 
-	var token string
-	var err error
+	t.Run("doesn't change the lifetime", func(t *testing.T) {
+		token := commission(t, "user", profile{Name: "Ada"}, 200*time.Millisecond)
+		expectName(t, token, "Ada")
 
-	t.Run("the token doesn't expire till decommission is called", func(t *testing.T) {
-		if token, err = sharedTestStore.Commission(ctx, time.Second, sample.User, sample); err != nil {
+		time.Sleep(300 * time.Millisecond)
+		expectGone(t, token)
+	})
+
+	t.Run("fails for an unknown token", func(t *testing.T) {
+		expectGone(t, "nope")
+	})
+}
+
+func TestExtend(t *testing.T) {
+	defer flushRedis(t)
+
+	t.Run("gives the session a new lifetime from now", func(t *testing.T) {
+		token := commission(t, "user", profile{Name: "Ada"}, 200*time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
+
+		var p profile
+		if err := testStore.Extend(ctx, token, 300*time.Millisecond, &p); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(time.Millisecond * 300)
+		if p.Name != "Ada" {
+			t.Errorf("expected name %q, got %q", "Ada", p.Name)
+		}
 
-		temp := new(SampleStruct)
-		if err = sharedTestStore.Peek(ctx, token, temp); err != nil {
+		// past the original lifetime, within the new one
+		time.Sleep(150 * time.Millisecond)
+		expectName(t, token, "Ada")
+
+		time.Sleep(250 * time.Millisecond)
+		expectGone(t, token)
+	})
+
+	t.Run("keeps the index alive as long as the session", func(t *testing.T) {
+		token := commission(t, "user-2", profile{}, time.Second)
+		if err := testStore.Extend(ctx, token, time.Minute, &profile{}); err != nil {
 			t.Fatal(err)
 		}
 
-		time.Sleep(time.Millisecond * 300)
-
-		result := new(SampleStruct)
-		if err = sharedTestStore.Decommission(ctx, token, result); err != nil {
+		ttl, err := client.PTTL(ctx, indexKey("user-2")).Result()
+		if err != nil {
 			t.Fatal(err)
 		}
-		if result.Message != temp.Message {
-			t.Errorf("Expected  peek \"%s\" to be the same as decomission \"%s\"", temp.Message, result.Message)
+		if ttl < 50*time.Second {
+			t.Errorf("expected the index to live about a minute, got %v", ttl)
+		}
+	})
+
+	t.Run("can't bring back an expired session", func(t *testing.T) {
+		token := commission(t, "user-3", profile{}, 100*time.Millisecond)
+		time.Sleep(200 * time.Millisecond)
+
+		if err := testStore.Extend(ctx, token, time.Minute, &profile{}); err != ErrTokenNotFound {
+			t.Errorf("expected ErrTokenNotFound, got %v", err)
 		}
 	})
 }
 
-func TestCommissionRevoke(t *testing.T) {
-	sample := SampleStruct{Message: "A sample message"}
-
+func TestReset(t *testing.T) {
 	defer flushRedis(t)
 
-	var token string
-	var err error
+	t.Run("updates every session of the key and keeps their lifetimes", func(t *testing.T) {
+		phone := commission(t, "user", profile{Role: "member"}, 300*time.Millisecond)
+		laptop := commission(t, "user", profile{Role: "member"}, 300*time.Millisecond)
+		other := commission(t, "someone-else", profile{Role: "member"}, time.Minute)
 
-	t.Run("the token is rendered useless immediately", func(t *testing.T) {
-		if token, err = sharedTestStore.Commission(ctx, time.Second, sample.User, sample); err != nil {
+		if err := testStore.Reset(ctx, "user", profile{Role: "admin"}); err != nil {
 			t.Fatal(err)
 		}
 
-		if err = sharedTestStore.Revoke(ctx, sample.User); err != nil {
-			t.Fatal(err)
+		for _, token := range []string{phone, laptop} {
+			var p profile
+			if err := testStore.Peek(ctx, token, &p); err != nil {
+				t.Fatal(err)
+			}
+			if p.Role != "admin" {
+				t.Errorf("expected role admin, got %q", p.Role)
+			}
 		}
 
-		if err = sharedTestStore.Peek(ctx, token, &SampleStruct{}); err == nil && err == ErrTokenNotFound {
-			t.Errorf("Expected error to be thrown")
+		var p profile
+		if err := testStore.Peek(ctx, other, &p); err != nil {
+			t.Fatal(err)
+		}
+		if p.Role != "member" {
+			t.Errorf("expected another key's session untouched, got role %q", p.Role)
+		}
+
+		time.Sleep(400 * time.Millisecond)
+		expectGone(t, phone)
+		expectGone(t, laptop)
+	})
+
+	t.Run("does nothing for a key without sessions", func(t *testing.T) {
+		if err := testStore.Reset(ctx, "nobody", profile{}); err != nil {
+			t.Errorf("expected no error, got %v", err)
 		}
 	})
 }
 
-func TestCommissionReset(t *testing.T) {
-	sample := SampleStruct{Message: "A sample message"}
-
+func TestDecommission(t *testing.T) {
 	defer flushRedis(t)
 
-	var token string
-	var err error
+	t.Run("ends only that session and returns its data", func(t *testing.T) {
+		phone := commission(t, "user", profile{Name: "phone"}, time.Minute)
+		laptop := commission(t, "user", profile{Name: "laptop"}, time.Minute)
 
-	t.Run("the token gets refreshed for an extra 300ms", func(t *testing.T) {
-		if token, err = sharedTestStore.Commission(ctx, time.Second, sample.User, sample); err != nil {
+		var p profile
+		if err := testStore.Decommission(ctx, phone, &p); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(time.Millisecond * 800)
-
-		if err = sharedTestStore.Extend(ctx, token, time.Second, &SampleStruct{}); err != nil {
-			t.Fatal(err)
+		if p.Name != "phone" {
+			t.Errorf("expected name %q, got %q", "phone", p.Name)
 		}
 
-		time.Sleep(time.Millisecond * 800)
+		expectGone(t, phone)
+		expectName(t, laptop, "laptop")
 
-		result := new(SampleStruct)
-		if err = sharedTestStore.Decommission(ctx, token, result); err != nil {
+		members, err := client.SMembers(ctx, indexKey("user")).Result()
+		if err != nil {
 			t.Fatal(err)
 		}
-		if result.Message != sample.Message {
-			t.Errorf("Expected message to be \"%s\", got \"%s\"", sample.Message, result.Message)
+		if len(members) != 1 || members[0] != laptop {
+			t.Errorf("expected only the laptop token in the index, got %v", members)
 		}
 	})
 
-	t.Run("the token expires after original time plus refresh timeout", func(t *testing.T) {
-		if token, err = sharedTestStore.Commission(ctx, time.Second, sample.User, sample); err != nil {
+	t.Run("fails for an unknown token", func(t *testing.T) {
+		if err := testStore.Decommission(ctx, "nope", &profile{}); err != ErrTokenNotFound {
+			t.Errorf("expected ErrTokenNotFound, got %v", err)
+		}
+	})
+}
+
+func TestRevoke(t *testing.T) {
+	defer flushRedis(t)
+
+	t.Run("ends every session of the key", func(t *testing.T) {
+		phone := commission(t, "user", profile{}, time.Minute)
+		laptop := commission(t, "user", profile{}, time.Minute)
+		other := commission(t, "someone-else", profile{Name: "other"}, time.Minute)
+
+		if err := testStore.Revoke(ctx, "user"); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(time.Millisecond * 100)
 
-		if err = sharedTestStore.Extend(ctx, token, time.Second, &SampleStruct{}); err != nil {
-			t.Fatal(err)
-		}
+		expectGone(t, phone)
+		expectGone(t, laptop)
+		expectName(t, other, "other")
 
-		time.Sleep(time.Second)
-
-		if err = sharedTestStore.Decommission(ctx, token, &SampleStruct{}); err == nil && err == ErrTokenNotFound {
-			t.Errorf("Expected error to be thrown")
+		if n, _ := client.Exists(ctx, indexKey("user")).Result(); n != 0 {
+			t.Error("expected the index to be gone")
 		}
 	})
 
-	t.Run("it's impossible to refresh an expired token", func(t *testing.T) {
-		if token, err = sharedTestStore.Commission(ctx, time.Second, sample.User, sample); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(time.Second)
-
-		if err = sharedTestStore.Extend(ctx, token, time.Second, &SampleStruct{}); err == nil && err == ErrTokenNotFound {
-			t.Errorf("Expected error to be thrown")
+	t.Run("does nothing for a key without sessions", func(t *testing.T) {
+		if err := testStore.Revoke(ctx, "nobody"); err != nil {
+			t.Errorf("expected no error, got %v", err)
 		}
 	})
 }
