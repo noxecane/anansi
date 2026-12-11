@@ -7,8 +7,8 @@ import "context"
 // Caller is the calling service, if any, and the user the request is for, if
 // any.
 type Caller struct {
-	System string
-	User   any
+	Service string
+	User    any
 }
 
 type key struct{}

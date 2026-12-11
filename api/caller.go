@@ -13,41 +13,41 @@ import (
 // Caller is who made a request: another service, a user, both (a service acting
 // for a user) or neither.
 type Caller[U any] struct {
-	// System is the calling service's name, from a verified system token.
-	System string
-	// User is the user the request is for, from the system token or the app's
+	// Service is the calling service's name, from a verified service token.
+	Service string
+	// User is the user the request is for, from the service token or the app's
 	// resolver.
 	User *U
 }
 
 // ReceiveConfig says how Receive recognises callers.
 type ReceiveConfig[U any] struct {
-	// Scheme of system tokens, as in "Authorization: <Scheme> <token>".
+	// Scheme of service tokens, as in "Authorization: <Scheme> <token>".
 	Scheme string
 	// Keys of the services allowed to call, by key id (see jwt.KeyMap).
 	Keys jwt.Keys
-	// User finds the user of any request that isn't a system call, e.g. from a
+	// User finds the user of any request that isn't a service call, e.g. from a
 	// session (see sessions.Resolver). It returns nil for no user; an error is a
 	// failure, not a missing user.
 	User func(*http.Request) (*U, error)
 }
 
-type systemClaims[U any] struct {
+type serviceClaims[U any] struct {
 	Service string `json:"service"`
 	User    *U     `json:"user,omitempty"`
 }
 
-// Receive sets the request's caller, read with CallerOf. A system token names its
+// Receive sets the request's caller, read with CallerOf. A service token names its
 // service, which must match the token's key id, and may carry a user; any other
-// request gets its user from config.User. A bad system token panics with a 401
+// request gets its user from config.User. A bad service token panics with a 401
 // for Recoverer; a request without credentials just has no caller.
 func Receive[U any](config ReceiveConfig[U]) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var c caller.Caller
 
-			if token, ok := systemToken(r, config.Scheme); ok {
-				var claims systemClaims[U]
+			if token, ok := serviceToken(r, config.Scheme); ok {
+				var claims serviceClaims[U]
 				kid, err := jwt.Decode(config.Keys, token, &claims)
 				if err != nil {
 					panic(Err{
@@ -64,7 +64,7 @@ func Receive[U any](config ReceiveConfig[U]) func(http.Handler) http.Handler {
 					})
 				}
 
-				c.System = claims.Service
+				c.Service = claims.Service
 
 				// every later line about this request names the calling service
 				zerolog.Ctx(r.Context()).UpdateContext(func(l zerolog.Context) zerolog.Context {
@@ -93,7 +93,7 @@ func Receive[U any](config ReceiveConfig[U]) func(http.Handler) http.Handler {
 func CallerOf[U any](ctx context.Context) Caller[U] {
 	c := caller.From(ctx)
 	user, _ := c.User.(*U)
-	return Caller[U]{System: c.System, User: user}
+	return Caller[U]{Service: c.Service, User: user}
 }
 
 // RequireUser answers 401 unless the request has a user of type U.
@@ -109,10 +109,10 @@ func RequireUser[U any](next http.Handler) http.Handler {
 	})
 }
 
-// RequireSystem answers 401 unless another service made the request.
-func RequireSystem(next http.Handler) http.Handler {
+// RequireService answers 401 unless another service made the request.
+func RequireService(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if caller.From(r.Context()).System == "" {
+		if caller.From(r.Context()).Service == "" {
 			panic(Err{
 				Code:    http.StatusUnauthorized,
 				Message: "Your request is not authenticated",
@@ -122,8 +122,8 @@ func RequireSystem(next http.Handler) http.Handler {
 	})
 }
 
-// systemToken returns the token of an Authorization header in the system scheme.
-func systemToken(r *http.Request, scheme string) (string, bool) {
+// serviceToken returns the token of an Authorization header in the service scheme.
+func serviceToken(r *http.Request, scheme string) (string, bool) {
 	fields := strings.Fields(r.Header.Get("Authorization"))
 	if scheme == "" || len(fields) != 2 || !strings.EqualFold(fields[0], scheme) {
 		return "", false

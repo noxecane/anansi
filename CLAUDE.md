@@ -19,7 +19,7 @@
 │   ├── middleware.go      # Panic recovery
 │   └── response.go        # Response utilities
 ├── ajax/                  # Calling other services
-│   └── ajax.go           # http.Client that signs requests with system tokens
+│   └── ajax.go           # http.Client that signs requests with service tokens
 ├── internal/caller/       # Caller in the request context, shared by api and ajax
 ├── html/                  # HTML/template utilities
 │   ├── cookies.go        # Cookie management
@@ -56,8 +56,8 @@
 - **Resolver**: Plugs the manager into `api.Receive` as the source of users
 
 ### 2. Callers and API Error Handling (`api/`)
-- **Caller**: `Receive` sets who made a request; a user, a service (system token, octonet format, `service` must match `kid`), or both
-- **Guards**: `RequireUser[U]`, `RequireSystem` answer 401
+- **Caller**: `Receive` sets who made a request; a user, a service (service token, octonet format, `service` must match `kid`), or both
+- **Guards**: `RequireUser[U]`, `RequireService` answer 401
 - **Structured errors**: Custom `Err` type with HTTP status codes and structured data
 - **Panic recovery**: Middleware that handles panics gracefully
 - **Environment-aware**: Different error reporting for dev/test vs production
@@ -146,7 +146,7 @@ func Middleware() func(http.Handler) http.Handler {
 `api.Receive` puts the caller in the request context; handlers read it:
 ```go
 caller := api.CallerOf[UserSession](r.Context())
-// caller.User (*UserSession, nil if none), caller.System (calling service, "" if none)
+// caller.User (*UserSession, nil if none), caller.Service (calling service, "" if none)
 ```
 
 ### 3. Structured Error Handling
@@ -224,7 +224,7 @@ func main() {
     router := chi.NewRouter()
     router.Use(api.Recoverer(env.Environment))
     
-    // Caller middleware: users from sessions, services from system tokens
+    // Caller middleware: users from sessions, services from service tokens
     sessionManager := sessions.NewManager(tokenStore, sessionConfig)
     router.Use(api.Receive(api.ReceiveConfig[UserSession]{
         Scheme: "Service",

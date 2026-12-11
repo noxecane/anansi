@@ -79,12 +79,12 @@ func main() {
 
 ### 2. Session management
 
-Two pieces work together. `sessions.Manager` keeps user sessions in Redis and hands their tokens out as a cookie or a bearer header. `api.Receive` works out who made each request: a user from their session, another service from its system token, or both when a service acts for a user. Handlers then read the result with `api.CallerOf`.
+Two pieces work together. `sessions.Manager` keeps user sessions in Redis and hands their tokens out as a cookie or a bearer header. `api.Receive` works out who made each request: a user from their session, another service from its service token, or both when a service acts for a user. Handlers then read the result with `api.CallerOf`.
 
 | Caller | Transport | Backing |
 |---|---|---|
 | User | `Set-Cookie` header or `Authorization: Bearer <token>` | Redis |
-| Service | `Authorization: <Scheme> <token>` | JWE system token, see [System tokens](#system-tokens) |
+| Service | `Authorization: <Scheme> <token>` | JWE service token, see [Service tokens](#service-tokens) |
 
 ```go
 type UserSession struct {
@@ -112,12 +112,12 @@ func login(m *sessions.Manager) http.HandlerFunc {
 
 // --- Routes: require a caller ---
 r.With(api.RequireUser[UserSession]).Get("/profile", getProfile)
-r.With(api.RequireSystem).Post("/internal/sync", sync)
+r.With(api.RequireService).Post("/internal/sync", sync)
 
 // --- In a handler: read the caller ---
 func getProfile(w http.ResponseWriter, r *http.Request) {
     caller := api.CallerOf[UserSession](r.Context())
-    // caller.User is the user; caller.System names the service, if one called
+    // caller.User is the user; caller.Service names the service, if one called
     json.NewEncoder(w).Encode(caller.User)
 }
 
@@ -130,7 +130,7 @@ func logout(m *sessions.Manager) http.HandlerFunc {
 }
 ```
 
-#### System tokens
+#### Service tokens
 
 A service calls another with `Authorization: <Scheme> <token>`. The token is a [`jwt`](#jwt) token holding:
 
@@ -140,7 +140,7 @@ A service calls another with `Authorization: <Scheme> <token>`. The token is a [
 
 `service` is required and must match the token's `kid`, so one service can't pass itself off as another. `user` is optional and is the user the service is acting for. These are the same tokens octonet services send and accept.
 
-`Receive` answers 401 for a system token that is bad or expired, or that names the wrong service. A request with no credentials, or with a session that has ended, simply has no caller; it is `RequireUser` and `RequireSystem` that turn that into a 401.
+`Receive` answers 401 for a service token that is bad or expired, or that names the wrong service. A request with no credentials, or with a session that has ended, simply has no caller; it is `RequireUser` and `RequireService` that turn that into a 401.
 
 ---
 
@@ -190,7 +190,7 @@ http.SetCookie(w, ck)
 
 ### 5. Inter-service requests
 
-`ajax.Client` is an `http.Client` for calling your other services. Every request it sends carries a fresh [system token](#system-tokens) naming this service and the user it acts for: the user of the request being handled, taken from the context `api.Receive` set. A user's own session token never leaves the service it was issued to.
+`ajax.Client` is an `http.Client` for calling your other services. Every request it sends carries a fresh [service token](#service-tokens) naming this service and the user it acts for: the user of the request being handled, taken from the context `api.Receive` set. A user's own session token never leaves the service it was issued to.
 
 ```go
 client := ajax.NewClient(ajax.Config{
@@ -214,7 +214,7 @@ var invoice Invoice
 ajax.GetResponse(res, &invoice)
 ```
 
-Use a plain `http.Client` for third-party APIs, so they never see a system token. The client refuses redirects to another host for the same reason.
+Use a plain `http.Client` for third-party APIs, so they never see a service token. The client refuses redirects to another host for the same reason.
 
 ---
 
@@ -251,20 +251,20 @@ type Err struct {
 | Function | Description |
 |---|---|
 | `Recoverer(env string)` | Recovers panics. Writes `api.Err` as JSON. Prints stack trace in `dev`/`test`. Returns 504 on deadline exceeded |
-| `Receive[U](ReceiveConfig[U])` | Sets the request's caller. Panics 401 on a bad system token, 500 if `User` fails |
+| `Receive[U](ReceiveConfig[U])` | Sets the request's caller. Panics 401 on a bad service token, 500 if `User` fails |
 | `RequireUser[U]` | Panics 401 unless the request has a user of type `U` |
-| `RequireSystem` | Panics 401 unless another service made the request |
+| `RequireService` | Panics 401 unless another service made the request |
 
 #### Caller
 
 ```go
 type Caller[U any] struct {
-    System string // calling service, from a verified system token
-    User   *U     // from the system token or ReceiveConfig.User
+    Service string // calling service, from a verified service token
+    User    *U     // from the service token or ReceiveConfig.User
 }
 
 type ReceiveConfig[U any] struct {
-    Scheme string                               // scheme of system tokens
+    Scheme string                               // scheme of service tokens
     Keys   jwt.Keys                             // secrets of services allowed to call, by kid
     User   func(*http.Request) (*U, error)      // e.g. sessions.Resolver; nil user means none
 }
@@ -406,7 +406,7 @@ Search `[REDACTED` to find every redaction. Outside an HTTP request (jobs), put 
 
 ### `ajax`
 
-HTTP client for calling other services with [system tokens](#system-tokens).
+HTTP client for calling other services with [service tokens](#service-tokens).
 
 ```go
 func NewClient(config Config) *Client

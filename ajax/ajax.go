@@ -1,4 +1,4 @@
-// Package ajax calls other services. Every request carries a system token that
+// Package ajax calls other services. Every request carries a service token that
 // names this service and the user it acts for, which api.Receive reads on the
 // other side.
 package ajax
@@ -24,7 +24,7 @@ type Config struct {
 	// Service is this service's name. Tokens carry it, and it is their key id,
 	// so receivers pick this service's key with it (see jwt.KeyMap).
 	Service string
-	// Scheme of system tokens, as in "Authorization: <Scheme> <token>".
+	// Scheme of service tokens, as in "Authorization: <Scheme> <token>".
 	Scheme string
 	// Key is this service's 32-byte secret.
 	Key []byte
@@ -34,7 +34,7 @@ type Config struct {
 }
 
 // Client is an http.Client for calling other services. Use a plain http.Client
-// for anything else, so system tokens never reach third parties.
+// for anything else, so service tokens never reach third parties.
 type Client struct {
 	http.Client
 	config Config
@@ -68,7 +68,7 @@ func newClient(config Config, s signer) *Client {
 }
 
 // sameHost refuses redirects to another host, which would otherwise get a
-// system token too.
+// service token too.
 func sameHost(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return errors.New("ajax: stopped after 10 redirects")
@@ -84,7 +84,7 @@ type claims struct {
 	User    any    `json:"user,omitempty"`
 }
 
-// signer adds a fresh system token to each request it sends, redirects included.
+// signer adds a fresh service token to each request it sends, redirects included.
 type signer struct {
 	config Config
 	base   http.RoundTripper
@@ -104,7 +104,7 @@ func (s signer) RoundTrip(req *http.Request) (*http.Response, error) {
 		if req.Body != nil {
 			req.Body.Close()
 		}
-		return nil, fmt.Errorf("ajax: could not create system token: %w", err)
+		return nil, fmt.Errorf("ajax: could not create service token: %w", err)
 	}
 
 	// a RoundTripper mustn't change the request it's given
