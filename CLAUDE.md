@@ -28,6 +28,8 @@
 │   └── jsoniter.go       # Fast JSON marshaling/unmarshaling
 ├── jwt/                   # JWT token management
 │   └── jwt.go            # JWE token encoding/decoding
+├── logs/                  # Shared log fields (req/res/axios_*/err), redaction, fingerprints
+│   └── logs.go
 ├── postgres/              # PostgreSQL utilities
 │   └── migrate.go        # Database migrations
 ├── requests/              # HTTP request processing

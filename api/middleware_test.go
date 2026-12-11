@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,6 +45,10 @@ func TestRecoverer(t *testing.T) {
 		panic(errors.New("failure"))
 	})
 
+	router.With(Recoverer("production")).Get("/panic-string", func(_ http.ResponseWriter, _ *http.Request) {
+		panic("not an error")
+	})
+
 	t.Run("recovers from api.Err", func(t *testing.T) {
 		defer logOut.Reset()
 
@@ -67,11 +72,11 @@ func TestRecoverer(t *testing.T) {
 			t.Errorf("Expected the status code to be %d, got %d", http.StatusGatewayTimeout, res.Code)
 		}
 
-		logs := responseLog{}
-		_ = json.Unmarshal(logOut.Bytes(), &logs)
+		var log errLog
+		_ = json.Unmarshal(logOut.Bytes(), &log)
 
-		if logs.Error != context.DeadlineExceeded.Error() {
-			t.Errorf("Expected logger to log error as %s, got %s", context.DeadlineExceeded, logs.Error)
+		if log.Err.Message != context.DeadlineExceeded.Error() {
+			t.Errorf("Expected logger to log error as %s, got %s", context.DeadlineExceeded, log.Err.Message)
 		}
 	})
 
@@ -86,11 +91,31 @@ func TestRecoverer(t *testing.T) {
 			t.Errorf("Expected the status code to be %d, got %d", http.StatusInternalServerError, res.Code)
 		}
 
-		logs := responseLog{}
-		_ = json.Unmarshal(logOut.Bytes(), &logs)
+		var log errLog
+		_ = json.Unmarshal(logOut.Bytes(), &log)
 
-		if logs.Error != "failure" {
-			t.Errorf(`Expected logger to log "failure", got %s`, logs.Error)
+		if log.Err.Message != "failure" {
+			t.Errorf(`Expected logger to log "failure", got %s`, log.Err.Message)
+		}
+		if !strings.Contains(log.Err.Stack, "goroutine") {
+			t.Errorf("Expected the stack to be logged, got %q", log.Err.Stack)
+		}
+	})
+
+	t.Run("recovers from a panic that isn't an error", func(t *testing.T) {
+		defer logOut.Reset()
+
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, httptest.NewRequest("GET", "/panic-string", nil))
+
+		if res.Code != http.StatusInternalServerError {
+			t.Errorf("Expected the status code to be %d, got %d", http.StatusInternalServerError, res.Code)
+		}
+
+		var log errLog
+		_ = json.Unmarshal(logOut.Bytes(), &log)
+		if log.Err.Message != "not an error" {
+			t.Errorf(`Expected logger to log "not an error", got %q`, log.Err.Message)
 		}
 	})
 }

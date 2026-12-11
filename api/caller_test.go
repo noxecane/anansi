@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -9,7 +10,10 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/noxecane/anansi/json"
 	"github.com/noxecane/anansi/jwt"
+	"github.com/noxecane/anansi/requests"
+	"github.com/rs/zerolog"
 )
 
 type testUser struct {
@@ -181,5 +185,27 @@ func TestRequireSystem(t *testing.T) {
 	token := mintSystemToken(t, billingKey, "billing", map[string]any{"service": "billing"})
 	if res := serve(h, "Anansi "+token); res.Code != http.StatusOK {
 		t.Errorf("expected a system token to get 200, got %d", res.Code)
+	}
+}
+
+func TestReceiveLogsCallerService(t *testing.T) {
+	logOut := &bytes.Buffer{}
+
+	r := chi.NewRouter()
+	r.Use(requests.AttachLogger(zerolog.New(logOut)), requests.Log)
+	r.Mount("/", receiveRouter(new(Caller[testUser])))
+
+	token := mintSystemToken(t, billingKey, "billing", map[string]any{"service": "billing"})
+	serve(r, "Anansi "+token)
+
+	lines := bytes.Split(bytes.TrimSpace(logOut.Bytes()), []byte("\n"))
+	var last struct {
+		CallerService string `json:"caller_service"`
+	}
+	if err := json.Unmarshal(lines[len(lines)-1], &last); err != nil {
+		t.Fatal(err)
+	}
+	if last.CallerService != "billing" {
+		t.Errorf("expected the response line to name billing, got %q", last.CallerService)
 	}
 }

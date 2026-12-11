@@ -7,10 +7,11 @@ import (
 	"os"
 	"runtime"
 
+	"github.com/noxecane/anansi/logs"
 	"github.com/rs/zerolog"
 )
 
-// STACK_SIZE is the number of bytes to print to stderr when recovering from a panic
+// STACK_SIZE is the number of bytes of stack logged when recovering from a panic
 var STACK_SIZE = 12 * 1024
 
 // Recoverer creates a middleware that handles panics from chi controllers. It handles
@@ -27,15 +28,19 @@ func Recoverer(env string) func(http.Handler) http.Handler {
 						Error(r, w, e)
 					} else {
 						ctx := r.Context()
+						err, ok := rvr.(error)
+						if !ok {
+							err = fmt.Errorf("%v", rvr)
+						}
+
+						stack := make([]byte, STACK_SIZE)
+						stack = stack[:runtime.Stack(stack, false)]
+
 						// always log errors regardless of the type
-						log := zerolog.Ctx(ctx)
-						err := rvr.(error) // it would be serious if this wasn't an error
-						log.Err(err).Msg("")
+						zerolog.Ctx(ctx).Error().Interface("err", logs.Err(err, stack)).Msg("")
 
 						// give dev a chance to trace unknown errors
 						if env == "dev" || env == "test" {
-							stack := make([]byte, STACK_SIZE)
-							stack = stack[:runtime.Stack(stack, false)]
 							fmt.Fprintf(os.Stderr, "recovering from panic:\n%s", stack)
 						}
 

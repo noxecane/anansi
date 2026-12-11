@@ -4,8 +4,10 @@
 package ajax
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -13,6 +15,8 @@ import (
 	"github.com/noxecane/anansi/internal/caller"
 	"github.com/noxecane/anansi/json"
 	"github.com/noxecane/anansi/jwt"
+	"github.com/noxecane/anansi/logs"
+	"github.com/rs/zerolog"
 )
 
 // Config says how a Client signs its requests.
@@ -107,7 +111,54 @@ func (s signer) RoundTrip(req *http.Request) (*http.Response, error) {
 	signed := req.Clone(req.Context())
 	signed.Header.Set("Authorization", s.config.Scheme+" "+token)
 
-	return s.base.RoundTrip(signed)
+	log := zerolog.Ctx(req.Context())
+	if log.GetLevel() == zerolog.Disabled {
+		return s.base.RoundTrip(signed)
+	}
+
+	paths := logs.Paths(req.Context())
+	var body []byte
+	if signed.Body != nil && logs.IsJSON(signed.Header) {
+		if body, err = readAll(&signed.Body); err != nil {
+			return nil, err
+		}
+	}
+	out := logs.Outgoing(signed, body, paths)
+
+	res, err := s.base.RoundTrip(signed)
+	if err != nil {
+		log.Error().Interface("axios_req", out).Interface("err", logs.Err(err, nil)).Msg("")
+		return nil, err
+	}
+
+	// one line per call, once it's answered
+	var resBody []byte
+	if logs.IsJSON(res.Header) {
+		if resBody, err = readAll(&res.Body); err != nil {
+			return nil, err
+		}
+	}
+
+	event := log.Info()
+	if res.StatusCode >= 400 {
+		event = log.Error()
+	}
+	event.Interface("axios_req", out).
+		Interface("axios_res", logs.Response(res.StatusCode, res.Header, resBody, paths)).
+		Msg("")
+
+	return res, nil
+}
+
+// readAll reads a body for the log and puts back a copy to be read again.
+func readAll(body *io.ReadCloser) ([]byte, error) {
+	b, err := io.ReadAll(*body)
+	(*body).Close()
+	if err != nil {
+		return nil, err
+	}
+	*body = io.NopCloser(bytes.NewReader(b))
+	return b, nil
 }
 
 // GetErr returns the api.Err in res if it failed (status 400 or above), else nil.
