@@ -126,7 +126,7 @@ func TestNewHeadlessRequest(t *testing.T) {
 		}
 
 		var sget session
-		if err := jwt.Decode(client.serviceSecret, header[1], &sget); err != nil {
+		if _, err := jwt.Decode(jwt.Key(client.serviceSecret), header[1], &sget); err != nil {
 			t.Fatal(err)
 		}
 		if sput.User != sget.User {
@@ -204,7 +204,7 @@ func TestNewBaseRequest(t *testing.T) {
 		}
 
 		var sget session
-		if err := jwt.Decode(client.serviceSecret, header[1], &sget); err != nil {
+		if _, err := jwt.Decode(jwt.Key(client.serviceSecret), header[1], &sget); err != nil {
 			t.Fatal(err)
 		}
 		if sput.User != sget.User {

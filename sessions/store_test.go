@@ -117,7 +117,7 @@ func TestFromAuth(t *testing.T) {
 	})
 
 	t.Run("loads headless session from auth header", func(t *testing.T) {
-		token, err := jwt.Encode(secret, time.Minute, session{"Headless"})
+		token, err := jwt.Encode(secret, time.Minute, session{"Headless"}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
