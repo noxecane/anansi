@@ -7,6 +7,7 @@ import (
 
 	"github.com/noxecane/anansi/internal/caller"
 	"github.com/noxecane/anansi/jwt"
+	"github.com/rs/zerolog"
 )
 
 // Caller is who made a request: another service, a user, both (a service acting
@@ -64,6 +65,11 @@ func Receive[U any](config ReceiveConfig[U]) func(http.Handler) http.Handler {
 				}
 
 				c.System = claims.Service
+
+				// every later line about this request names the calling service
+				zerolog.Ctx(r.Context()).UpdateContext(func(l zerolog.Context) zerolog.Context {
+					return l.Str("caller_service", claims.Service)
+				})
 				if claims.User != nil {
 					c.User = claims.User
 				}

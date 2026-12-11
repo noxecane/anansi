@@ -1,45 +1,32 @@
 package api
 
 import (
-	"bytes"
-	jsonslow "encoding/json"
 	"net/http"
 
-	"github.com/noxecane/anansi"
 	"github.com/noxecane/anansi/json"
+	"github.com/noxecane/anansi/logs"
 	"github.com/noxecane/anansi/responses"
 	"github.com/rs/zerolog"
 )
 
-// Error sends a JSend error message. It logs the response if a zerolog.Logger is attached to the request.
+// Error sends err as JSON with its status code, and logs it at error if a
+// logger is attached to the request.
 func Error(r *http.Request, w http.ResponseWriter, err Err) {
-	log := zerolog.Ctx(r.Context())
-	raw := getJSON(log, err)
-
+	raw, _ := json.Marshal(err)
 	responses.Send(w, err.Code, raw)
 
-	log.Err(err).
-		Int("status", err.Code).
-		Int("length", len(raw)).
-		Interface("response_headers", anansi.SimpleMap(w.Header())).
+	zerolog.Ctx(r.Context()).Error().
+		Interface("err", errField(err, logs.Paths(r.Context()))).
 		Msg("")
 }
 
-func getJSON(log *zerolog.Logger, v interface{}) []byte {
-	raw, _ := json.Marshal(v)
-
-	// log API responses
-	if v != nil {
-		log.UpdateContext(func(ctx zerolog.Context) zerolog.Context {
-			buffer := new(bytes.Buffer)
-
-			if err := jsonslow.Compact(buffer, raw); err != nil {
-				panic(err)
-			}
-
-			return ctx.RawJSON("response", buffer.Bytes())
-		})
+// errField is the err log field of an Err: its code, and its data redacted like
+// a body.
+func errField(err Err, paths []string) map[string]any {
+	field := logs.Err(err, nil)
+	field["code"] = err.Code
+	if err.Data != nil {
+		field["data"] = logs.Value(err.Data, paths)
 	}
-
-	return raw
+	return field
 }

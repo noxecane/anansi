@@ -3,13 +3,11 @@ package requests
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5/middleware"
-	"github.com/noxecane/anansi"
+	"github.com/noxecane/anansi/logs"
 	"github.com/rs/zerolog"
 )
 
@@ -52,59 +50,59 @@ func Timeout(timeout time.Duration) func(next http.Handler) http.Handler {
 	}
 }
 
-// AttachLogger attaches a new zerolog.Logger to each new HTTP request.
-// Stolen from https://github.com/rs/zerolog/blob/master/hlog/hlog.go
-func AttachLogger(log zerolog.Logger) func(http.Handler) http.Handler {
+// AttachLogger gives each request its own copy of log, and the body paths its
+// log lines redact, e.g. "password" or "card.number" (see logs.With).
+func AttachLogger(log zerolog.Logger, paths ...string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Create a copy of the logger (including internal context slice)
-			// to prevent data race when using UpdateContext.
-			l := log.With().Logger()
-			r = r.WithContext(l.WithContext(r.Context()))
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(w, r.WithContext(logs.With(r.Context(), log, paths...)))
 		})
 	}
 }
 
-// Log updates a future log entry with the request parameters such as request ID and headers.
+// Log writes a line with req when a request arrives, and one with req and res
+// when it's answered, both at info. JSON bodies are logged, redacted; place it
+// after AttachLogger and a chi ClientIPFrom* middleware, before Recoverer.
 func Log(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		log := zerolog.Ctx(r.Context())
+		paths := logs.Paths(r.Context())
 
-		if reqID := middleware.GetReqID(r.Context()); reqID != "" {
-			log.UpdateContext(func(ctx zerolog.Context) zerolog.Context {
-				return ctx.Str("id", reqID)
-			})
-		}
-
-		formattedHeaders := anansi.SimpleMap(r.Header)
-
-		log.UpdateContext(func(ctx zerolog.Context) zerolog.Context {
-			return ctx.
-				Str("method", r.Method).
-				Str("remote_address", r.RemoteAddr).
-				Str("url", r.URL.String()).
-				Interface("request_headers", formattedHeaders)
-		})
-
-		contentType := r.Header.Get("Content-Type")
-		if strings.Contains(contentType, "application/json") && r.ContentLength > 0 {
-			requestBody, err := ReadBody(r)
-			if err != nil {
+		var body []byte
+		if logs.IsJSON(r.Header) && r.Body != nil {
+			var err error
+			if body, err = ReadBody(r); err != nil {
 				panic(err)
 			}
-
-			log.UpdateContext(func(ctx zerolog.Context) zerolog.Context {
-				buffer := new(bytes.Buffer)
-
-				if err := json.Compact(buffer, requestBody); err != nil {
-					panic(err)
-				}
-
-				return ctx.RawJSON("request", buffer.Bytes())
-			})
 		}
 
-		next.ServeHTTP(w, r)
+		req := logs.Request(r, body, paths)
+		log.Info().Interface("req", req).Msg("")
+
+		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		tee := &jsonTee{header: ww.Header()}
+		ww.Tee(tee)
+
+		next.ServeHTTP(ww, r)
+
+		status := ww.Status()
+		if status == 0 {
+			status = http.StatusOK
+		}
+		res := logs.Response(status, ww.Header(), tee.buf.Bytes(), paths)
+		log.Info().Interface("req", req).Interface("res", res).Msg("")
 	})
+}
+
+// jsonTee keeps a copy of the response body, only when it's JSON.
+type jsonTee struct {
+	header http.Header
+	buf    bytes.Buffer
+}
+
+func (t *jsonTee) Write(p []byte) (int, error) {
+	if logs.IsJSON(t.header) {
+		t.buf.Write(p)
+	}
+	return len(p), nil
 }

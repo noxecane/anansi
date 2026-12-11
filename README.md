@@ -48,7 +48,8 @@ func main() {
     r := chi.NewRouter()
     r.Use(
         middleware.RequestID,
-        requests.AttachLogger(logger),
+        middleware.ClientIPFromHeader("Do-Connecting-Ip"), // your proxy's client IP header
+        requests.AttachLogger(logger, "password"),         // body fields to redact in logs
         requests.Log,
         requests.Timeout(30 * time.Second),
         api.Recoverer(env.Environment),
@@ -359,8 +360,29 @@ Encrypted JWT (JWE, `dir` + A256GCM) in the same format as octonet's `jwt`, so G
 |---|---|
 | `ReadBody(r) ([]byte, error)` | Reads body without consuming it (safe to read again) |
 | `Timeout(d) Middleware` | Cancels request context after duration `d` |
-| `AttachLogger(log) Middleware` | Attaches zerolog logger to request context |
-| `Log` | Middleware that enriches the logger with method, URL, headers, JSON body |
+| `AttachLogger(log, paths...) Middleware` | Gives each request a copy of `log`, and the body paths its lines redact (e.g. `"password"`, `"card.number"`, matched at any depth) |
+| `Log` | Logs `req` when a request arrives, and `req` with `res` when it's answered, at info. Place after `AttachLogger` and a chi `ClientIPFrom*` middleware, before `Recoverer` |
+
+---
+
+### `logs`
+
+The log fields Go and Node services share, in octonet's shapes, so one Loki search follows a request across both. Everything else on a line (`level`, `message`, `time`, `service`, `host`) is zerolog's own.
+
+| Field | Written by | Shape |
+|---|---|---|
+| `req` | `requests.Log` | `{method, url, headers, remoteAddress, body?}` |
+| `res` | `requests.Log` | `{statusCode, headers, body?}` |
+| `axios_req`, `axios_res` | `ajax.Client`, one line per call (error for 400+) | `{method, url, headers, data?}`, `{statusCode, headers, body?}` |
+| `err` | `api.Error`, `api.Recoverer`, `ajax.Client` | `{message, name, stack?, code?, data?}` |
+| `caller_service` | `api.Receive` | the calling service, on every later line of the request |
+
+Bodies are logged when JSON. Secrets are kept out:
+
+- body fields at the paths given to `AttachLogger` (and `err.data`) become `[REDACTED]`;
+- `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie` values, and every query value, become fingerprints like `Bearer [REDACTED sha256:3f9a1c2e]`: the first 8 hex characters of their SHA-256, the same as octonet's, so you can tell whether two requests used the same token without seeing it.
+
+Search `[REDACTED` to find every redaction. Outside an HTTP request (jobs), put a logger and paths in the context with `logs.With(ctx, logger, paths...)`. The helpers that build the fields (`Fingerprint`, `Headers`, `URL`, `JSON`, `Request`, `Response`, `Outgoing`, `Err`) are exported for your own fields.
 
 ---
 

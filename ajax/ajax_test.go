@@ -1,7 +1,9 @@
 package ajax
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +13,8 @@ import (
 	"github.com/noxecane/anansi/internal/caller"
 	"github.com/noxecane/anansi/json"
 	"github.com/noxecane/anansi/jwt"
+	"github.com/noxecane/anansi/logs"
+	"github.com/rs/zerolog"
 )
 
 var key = []byte("ot4EvohHaeSeeshoo1eih7oow0FooWee")
@@ -185,6 +189,78 @@ func TestRedirects(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "refused redirect to another host") {
 			t.Errorf("expected a refused redirect, got %v", err)
+		}
+	})
+}
+
+func TestClientLogs(t *testing.T) {
+	logOut := &bytes.Buffer{}
+	ctx := logs.With(context.Background(), zerolog.New(logOut), "password")
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/missing" {
+			w.WriteHeader(http.StatusNotFound)
+		}
+		_, _ = w.Write([]byte(`{"id":1,"password":"theirs"}`))
+	}))
+	defer server.Close()
+
+	type line struct {
+		Level string `json:"level"`
+		Req   struct {
+			Headers map[string]any `json:"headers"`
+			Data    map[string]any `json:"data"`
+		} `json:"axios_req"`
+		Res struct {
+			StatusCode int            `json:"statusCode"`
+			Body       map[string]any `json:"body"`
+		} `json:"axios_res"`
+	}
+
+	send := func(path string) (line, []byte) {
+		logOut.Reset()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+path, strings.NewReader(`{"password":"mine"}`))
+		req.Header.Set("Content-Type", "application/json")
+
+		res, err := newTestClient().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		body, _ := io.ReadAll(res.Body)
+
+		var l line
+		if n := bytes.Count(bytes.TrimSpace(logOut.Bytes()), []byte("\n")); n != 0 {
+			t.Fatalf("expected one line per call, got %d", n+1)
+		}
+		if err := json.Unmarshal(logOut.Bytes(), &l); err != nil {
+			t.Fatal(err)
+		}
+		return l, body
+	}
+
+	t.Run("logs the call once, redacted, and leaves the body readable", func(t *testing.T) {
+		l, body := send("/")
+
+		if l.Level != "info" || l.Res.StatusCode != http.StatusOK {
+			t.Errorf("expected info and 200, got %s and %d", l.Level, l.Res.StatusCode)
+		}
+		if auth, _ := l.Req.Headers["authorization"].(string); !strings.HasPrefix(auth, "Service [REDACTED sha256:") {
+			t.Errorf("expected the system token fingerprinted, got %q", auth)
+		}
+		if l.Req.Data["password"] != "[REDACTED]" || l.Res.Body["password"] != "[REDACTED]" {
+			t.Errorf("expected both bodies redacted, got %v and %v", l.Req.Data, l.Res.Body)
+		}
+		if string(body) != `{"id":1,"password":"theirs"}` {
+			t.Errorf("expected the caller to still read the body, got %s", body)
+		}
+	})
+
+	t.Run("logs a failed call at error", func(t *testing.T) {
+		l, _ := send("/missing")
+		if l.Level != "error" || l.Res.StatusCode != http.StatusNotFound {
+			t.Errorf("expected error and 404, got %s and %d", l.Level, l.Res.StatusCode)
 		}
 	})
 }

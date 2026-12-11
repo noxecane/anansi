@@ -14,16 +14,20 @@ import (
 	"syreclabs.com/go/faker"
 )
 
-type responseLog struct {
-	Status  int                 `json:"status"`
-	Length  int                 `json:"length"`
-	Headers map[string][]string `json:"response_headers"`
-	Error   string              `json:"error"`
+type errLog struct {
+	Err struct {
+		Message string         `json:"message"`
+		Name    string         `json:"name"`
+		Code    int            `json:"code"`
+		Data    map[string]any `json:"data"`
+		Stack   string         `json:"stack"`
+	} `json:"err"`
 }
 
 func TestErr(t *testing.T) {
 	type metadata struct {
-		Name string `json:"name"`
+		Name     string `json:"name"`
+		Password string `json:"password"`
 	}
 
 	router := chi.NewRouter()
@@ -36,18 +40,18 @@ func TestErr(t *testing.T) {
 		Error(r, w, Err{
 			Code:    http.StatusUnprocessableEntity,
 			Message: errMessage,
-			Data:    metadata{name},
+			Data:    metadata{Name: name},
 			Err:     errors.New(internalErr),
 		})
 	})
 
 	router.
-		With(requests.AttachLogger(zerolog.New(logOut).With().Logger())).
+		With(requests.AttachLogger(zerolog.New(logOut).With().Logger(), "password")).
 		Get("/logged", func(w http.ResponseWriter, r *http.Request) {
 			Error(r, w, Err{
 				Code:    http.StatusUnprocessableEntity,
 				Message: errMessage,
-				Data:    metadata{name},
+				Data:    metadata{name, "hunter2"},
 				Err:     errors.New(internalErr),
 			})
 		})
@@ -82,27 +86,23 @@ func TestErr(t *testing.T) {
 		}
 	})
 
-	t.Run("logs response", func(t *testing.T) {
+	t.Run("logs the error with its data redacted", func(t *testing.T) {
 		req := httptest.NewRequest("GET", "/logged", nil)
 		router.ServeHTTP(httptest.NewRecorder(), req)
 
-		log := responseLog{}
-		_ = json.Unmarshal(logOut.Bytes(), &log)
-
-		if log.Status == 0 {
-			t.Error("Expected status code to be logged")
+		var log errLog
+		if err := json.Unmarshal(logOut.Bytes(), &log); err != nil {
+			t.Fatal(err)
 		}
 
-		if log.Length == 0 {
-			t.Error("Expected response length to be logged")
+		if log.Err.Message != errMessage+": "+internalErr {
+			t.Errorf("expected the message with its cause, got %q", log.Err.Message)
 		}
-
-		if log.Error == "" {
-			t.Error("Expected internal error to be logged")
+		if log.Err.Name != "api.Err" || log.Err.Code != http.StatusUnprocessableEntity {
+			t.Errorf("expected name api.Err and code 422, got %q and %d", log.Err.Name, log.Err.Code)
 		}
-
-		if len(log.Headers) == 0 {
-			t.Error("Expected response headers to be logged")
+		if log.Err.Data["name"] != name || log.Err.Data["password"] != "[REDACTED]" {
+			t.Errorf("expected name kept and password redacted, got %v", log.Err.Data)
 		}
 	})
 }
