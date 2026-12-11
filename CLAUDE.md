@@ -18,9 +18,9 @@
 │   ├── error.go           # HTTP error handling structures
 │   ├── middleware.go      # Panic recovery
 │   └── response.go        # Response utilities
-├── ajax/                  # AJAX utilities
-│   ├── ajax.go           # AJAX request handling
-│   └── req_id.go         # Request ID management
+├── ajax/                  # Calling other services
+│   └── ajax.go           # http.Client that signs requests with system tokens
+├── internal/caller/       # Caller in the request context, shared by api and ajax
 ├── html/                  # HTML/template utilities
 │   ├── cookies.go        # Cookie management
 │   └── files.go          # File serving utilities

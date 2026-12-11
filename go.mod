@@ -11,7 +11,6 @@ require (
 	github.com/kelseyhightower/envconfig v1.4.0
 	github.com/redis/go-redis/v9 v9.3.0
 	github.com/rs/zerolog v1.31.0
-	github.com/segmentio/ksuid v1.0.4
 	syreclabs.com/go/faker v1.2.3
 )
 

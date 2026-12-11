@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/noxecane/anansi/internal/caller"
 	"github.com/noxecane/anansi/jwt"
 )
 
@@ -30,13 +31,6 @@ type ReceiveConfig[U any] struct {
 	User func(*http.Request) (*U, error)
 }
 
-type callerKey struct{}
-
-type caller struct {
-	system string
-	user   any
-}
-
 type systemClaims[U any] struct {
 	Service string `json:"service"`
 	User    *U     `json:"user,omitempty"`
@@ -49,7 +43,7 @@ type systemClaims[U any] struct {
 func Receive[U any](config ReceiveConfig[U]) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var c caller
+			var c caller.Caller
 
 			if token, ok := systemToken(r, config.Scheme); ok {
 				var claims systemClaims[U]
@@ -69,9 +63,9 @@ func Receive[U any](config ReceiveConfig[U]) func(http.Handler) http.Handler {
 					})
 				}
 
-				c.system = claims.Service
+				c.System = claims.Service
 				if claims.User != nil {
-					c.user = claims.User
+					c.User = claims.User
 				}
 			} else if config.User != nil {
 				user, err := config.User(r)
@@ -79,11 +73,11 @@ func Receive[U any](config ReceiveConfig[U]) func(http.Handler) http.Handler {
 					panic(err)
 				}
 				if user != nil {
-					c.user = user
+					c.User = user
 				}
 			}
 
-			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, c)))
+			next.ServeHTTP(w, r.WithContext(caller.With(r.Context(), c)))
 		})
 	}
 }
@@ -91,9 +85,9 @@ func Receive[U any](config ReceiveConfig[U]) func(http.Handler) http.Handler {
 // CallerOf returns the caller Receive set. U must be the type Receive was given;
 // any other type reads as no user.
 func CallerOf[U any](ctx context.Context) Caller[U] {
-	c, _ := ctx.Value(callerKey{}).(caller)
-	user, _ := c.user.(*U)
-	return Caller[U]{System: c.system, User: user}
+	c := caller.From(ctx)
+	user, _ := c.User.(*U)
+	return Caller[U]{System: c.System, User: user}
 }
 
 // RequireUser answers 401 unless the request has a user of type U.
@@ -112,8 +106,7 @@ func RequireUser[U any](next http.Handler) http.Handler {
 // RequireSystem answers 401 unless another service made the request.
 func RequireSystem(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, _ := r.Context().Value(callerKey{}).(caller)
-		if c.system == "" {
+		if caller.From(r.Context()).System == "" {
 			panic(Err{
 				Code:    http.StatusUnauthorized,
 				Message: "Your request is not authenticated",
