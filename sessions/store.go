@@ -101,7 +101,7 @@ func (m *Manager) NewSession(ctx context.Context, key string, v any) (string, er
 
 // NewHeadlessSession creates a new stateless session token
 func (m *Manager) NewHeadlessSession(v any) (string, error) {
-	return jwt.Encode(m.secret, m.headlessTimeout, v)
+	return jwt.Encode(m.secret, m.headlessTimeout, v, "")
 }
 
 // ToCookie writes a session token to an HTTP cookie
@@ -139,7 +139,8 @@ func (m *Manager) FromAuth(r *http.Request, v any) error {
 	case "bearer":
 		return m.store.Extend(r.Context(), token, m.bearerTimeout, v)
 	case strings.ToLower(m.scheme):
-		return jwt.Decode(m.secret, token, v)
+		_, err := jwt.Decode(jwt.Key(m.secret), token, v)
+		return err
 	default:
 		return ErrUnsupportedScheme
 	}

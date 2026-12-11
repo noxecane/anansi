@@ -61,7 +61,7 @@
 
 ### 3. JWT/JWE Support (`jwt/`)
 - **JWE encryption**: Uses go-jose for encrypted JWT tokens
-- **Custom claims**: Support for custom claim structures
+- **Octonet format**: Same token format as octonet, with a `kid` to pick the key
 - **Token validation**: Built-in expiration and signature validation
 - **Secure by default**: Requires minimum 32-byte secrets
 

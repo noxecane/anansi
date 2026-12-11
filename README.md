@@ -332,12 +332,14 @@ For one session per key, call `Revoke` before `Commission`.
 
 ### `jwt`
 
-JWE (encrypted JWT) encoding/decoding using AES-256-GCM. Secret must be at least 32 bytes.
+Encrypted JWT (JWE, `dir` + A256GCM) in the same format as octonet's `jwt`, so Go and Node services read each other's tokens. Secrets are 32 bytes.
 
 | Function | Description |
 |---|---|
-| `Encode(secret, ttl, v) (string, error)` | Encrypts `v` as a JWE token with expiry |
-| `Decode(secret, token, v) error` | Decrypts and validates token, maps claims into `v` |
+| `Encode(secret, ttl, v, kid) (string, error)` | Encrypts `v` as a token that expires after `ttl`; `kid` names the secret in the header (`""` for none) |
+| `Decode(keys, token, v) (kid string, err error)` | Decrypts with the secret for the token's `kid`, checks expiry, decodes the data into `v` |
+| `Key(secret) Keys` | Decode with one secret, whatever the `kid` |
+| `KeyMap(map[string][]byte) Keys` | Decode with the secret named by the token's `kid`; a missing or unknown `kid` fails |
 
 **Errors:** `ErrJWTExpired`, `ErrInvalidToken`
 
