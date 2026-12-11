@@ -13,7 +13,6 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/noxecane/anansi/json"
-	"github.com/noxecane/anansi/jwt"
 	"github.com/noxecane/anansi/requests"
 )
 
@@ -92,44 +91,6 @@ func TestRecoverer(t *testing.T) {
 
 		if logs.Error != "failure" {
 			t.Errorf(`Expected logger to log "failure", got %s`, logs.Error)
-		}
-	})
-}
-
-func TestHeadless(t *testing.T) {
-	router := chi.NewRouter()
-	router.Use(Recoverer("production"))
-	router.With(Headless(store)).Get("/", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("."))
-	})
-
-	t.Run("panics with 401", func(t *testing.T) {
-		res := httptest.NewRecorder()
-		req := httptest.NewRequest("GET", "/", nil)
-		router.ServeHTTP(res, req)
-
-		if res.Code != http.StatusUnauthorized {
-			t.Errorf("Expected the status code to be %d, got %d", http.StatusUnauthorized, res.Code)
-		}
-	})
-
-	t.Run("succeeds with correct authorization", func(t *testing.T) {
-		type session struct {
-			Name string
-		}
-
-		token, err := jwt.Encode([]byte(secret), time.Minute, session{"Premium"}, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		res := httptest.NewRecorder()
-		req := httptest.NewRequest("GET", "/", nil)
-		req.Header.Set("Authorization", scheme+" "+token)
-		router.ServeHTTP(res, req)
-
-		if res.Code != http.StatusOK {
-			t.Errorf("Expected the status code to be %d, got %d", http.StatusOK, res.Code)
 		}
 	})
 }

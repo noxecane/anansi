@@ -7,18 +7,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/noxecane/anansi/jwt"
 	"github.com/noxecane/anansi/tokens"
 	"github.com/redis/go-redis/v9"
 )
 
 var sharedTestStore tokens.Store
 var client *redis.Client
-var secret = []byte("ot4EvohHaeSeeshoo1eih7oow0FooWee")
-var scheme = "Test"
 
 // newRedisClient connects to REDIS_TEST_URL, defaulting to db 15 on a local
-// Redis without a password. Tests flush the db, so keep it to tests.
+// Redis without a password. Tests only touch keys they create.
 func newRedisClient(ctx context.Context) (*redis.Client, error) {
 	url := os.Getenv("REDIS_TEST_URL")
 	if url == "" {
@@ -37,10 +34,11 @@ func newRedisClient(ctx context.Context) (*redis.Client, error) {
 	return client, err
 }
 
-func flushRedis(ctx context.Context, t *testing.T) {
-	if _, err := client.FlushDB(ctx).Result(); err != nil {
-		t.Fatal(err)
-	}
+func testKey(t *testing.T, name string) string {
+	t.Helper()
+	key := "sessions:" + t.Name() + ":" + name
+	t.Cleanup(func() { _ = sharedTestStore.Revoke(context.Background(), key) })
+	return key
 }
 
 func TestMain(m *testing.M) {
@@ -93,12 +91,10 @@ func TestFromAuth(t *testing.T) {
 		Name string
 	}
 
-	manager := NewManager(sharedTestStore, secret, Config{BearerDuration: time.Minute, HeadlessScheme: scheme})
+	manager := NewManager(sharedTestStore, Config{BearerDuration: time.Minute})
 
 	t.Run("loads bearer session from auth header", func(t *testing.T) {
-		defer flushRedis(context.TODO(), t)
-
-		token, err := sharedTestStore.Commission(context.TODO(), "key", session{"Premium"}, time.Minute)
+		token, err := sharedTestStore.Commission(context.TODO(), testKey(t, "key"), session{"Premium"}, time.Minute)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -113,25 +109,6 @@ func TestFromAuth(t *testing.T) {
 
 		if s.Name != "Premium" {
 			t.Errorf(`Expected name in session to be "%s", got %s`, "Premium", s.Name)
-		}
-	})
-
-	t.Run("loads headless session from auth header", func(t *testing.T) {
-		token, err := jwt.Encode(secret, time.Minute, session{"Headless"}, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		req := httptest.NewRequest("GET", "/entities", nil)
-		req.Header.Set("Authorization", scheme+" "+token)
-
-		var s session
-		if err := manager.FromAuth(req, &s); err != nil {
-			t.Fatal(err)
-		}
-
-		if s.Name != "Headless" {
-			t.Errorf(`Expected name in session to be "%s", got %s`, "Headless", s.Name)
 		}
 	})
 
@@ -155,13 +132,11 @@ func TestNewSessionAndFromCookie(t *testing.T) {
 		Name string
 	}
 
-	manager := NewManager(sharedTestStore, secret, Config{CookieDuration: time.Minute})
+	manager := NewManager(sharedTestStore, Config{CookieDuration: time.Minute})
 
 	t.Run("creates session and loads from cookie", func(t *testing.T) {
-		defer flushRedis(context.TODO(), t)
-
 		// Create session with unique ID
-		token, err := manager.NewSession(context.TODO(), "user-123", session{"Premium"})
+		token, err := manager.NewSession(context.TODO(), testKey(t, "user-123"), session{"Premium"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -210,17 +185,15 @@ func TestLogoutCookie(t *testing.T) {
 		Name string
 	}
 
-	manager := NewManager(sharedTestStore, secret, Config{CookieDuration: time.Minute})
+	manager := NewManager(sharedTestStore, Config{CookieDuration: time.Minute})
 
 	t.Run("revokes cookie token and clears cookie", func(t *testing.T) {
-		defer flushRedis(context.TODO(), t)
-
 		// Create a session first
 		req := httptest.NewRequest("GET", "/entities", nil)
 		w := httptest.NewRecorder()
 
 		// Create session and write to cookie
-		token, err := manager.NewSession(req.Context(), "user-123", session{"Premium"})
+		token, err := manager.NewSession(req.Context(), testKey(t, "user-123"), session{"Premium"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -289,13 +262,11 @@ func TestLogoutAuth(t *testing.T) {
 		Name string
 	}
 
-	manager := NewManager(sharedTestStore, secret, Config{BearerDuration: time.Minute, HeadlessScheme: scheme})
+	manager := NewManager(sharedTestStore, Config{BearerDuration: time.Minute})
 
 	t.Run("revokes bearer token", func(t *testing.T) {
-		defer flushRedis(context.TODO(), t)
-
 		// Create a bearer token
-		token, err := manager.NewSession(context.TODO(), "test-key", session{"Premium"})
+		token, err := manager.NewSession(context.TODO(), testKey(t, "test-key"), session{"Premium"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -321,20 +292,12 @@ func TestLogoutAuth(t *testing.T) {
 		}
 	})
 
-	t.Run("does not fail for headless tokens (stateless)", func(t *testing.T) {
-		token, err := manager.NewHeadlessSession(session{"Headless"})
-		if err != nil {
-			t.Fatal(err)
-		}
+	t.Run("fails for a scheme other than bearer", func(t *testing.T) {
+		req := httptest.NewRequest("POST", "/logout", nil)
+		req.Header.Set("Authorization", "Anansi some-system-token")
 
-		// Create request with headless token
-		logoutReq := httptest.NewRequest("POST", "/logout", nil)
-		logoutReq.Header.Set("Authorization", scheme+" "+token)
-
-		// Logout should succeed (no-op for headless)
-		err = manager.LogoutAuth(logoutReq)
-		if err != nil {
-			t.Fatal(err)
+		if err := manager.LogoutAuth(req); err != ErrUnsupportedScheme {
+			t.Errorf("Expected error to be ErrUnsupportedScheme, got %v", err)
 		}
 	})
 
@@ -364,4 +327,73 @@ func TestLogoutAuth(t *testing.T) {
 			t.Errorf("Expected error to be ErrHeaderFormat, got %s", err)
 		}
 	})
+}
+
+func TestResolver(t *testing.T) {
+	type user struct {
+		Name string `json:"name"`
+	}
+
+	manager := NewManager(sharedTestStore, Config{BearerDuration: time.Minute})
+	resolve := Resolver[user](manager)
+
+	t.Run("finds the user of a bearer session", func(t *testing.T) {
+		token, err := manager.NewSession(context.TODO(), testKey(t, "user-1"), user{"Ada"})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		req := httptest.NewRequest("GET", "/", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+
+		u, err := resolve(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u == nil || u.Name != "Ada" {
+			t.Errorf("expected user Ada, got %+v", u)
+		}
+	})
+
+	t.Run("finds the user of a cookie session", func(t *testing.T) {
+		token, err := manager.NewSession(context.TODO(), testKey(t, "user-1"), user{"Ada"})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		w := httptest.NewRecorder()
+		manager.ToCookie(w, token, "/")
+		req := httptest.NewRequest("GET", "/", nil)
+		req.AddCookie(w.Result().Cookies()[0])
+
+		u, err := resolve(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u == nil || u.Name != "Ada" {
+			t.Errorf("expected user Ada, got %+v", u)
+		}
+	})
+
+	for name, header := range map[string]string{
+		"no credentials":        "",
+		"an unknown token":      "Bearer nope",
+		"a malformed header":    "Bearer",
+		"an unsupported scheme": "Basic abc",
+	} {
+		t.Run("has no user for "+name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", "/", nil)
+			if header != "" {
+				req.Header.Set("Authorization", header)
+			}
+
+			u, err := resolve(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if u != nil {
+				t.Errorf("expected no user, got %+v", u)
+			}
+		})
+	}
 }

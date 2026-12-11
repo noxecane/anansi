@@ -37,10 +37,9 @@ func main() {
 
     logger := anansi.NewLogger(env.Name)
     redis  := redis.NewClient(&redis.Options{Addr: "localhost:6379"})
-    secret := []byte("at-least-32-bytes-long-secret!!!")
 
     tokenStore := tokens.NewStore(redis)
-    sessions   := sessions.NewManager(tokenStore, secret, sessions.Config{
+    sessions   := sessions.NewManager(tokenStore, sessions.Config{
         IsProduction:   env.Environment == "production",
         BearerDuration: 24 * time.Hour,
         CookieDuration: 7 * 24 * time.Hour,
@@ -53,6 +52,11 @@ func main() {
         requests.Log,
         requests.Timeout(30 * time.Second),
         api.Recoverer(env.Environment),
+        api.Receive(api.ReceiveConfig[UserSession]{
+            Scheme: "Service",
+            Keys:   jwt.KeyMap(serviceKeys), // map of service name to 32-byte secret
+            User:   sessions.Resolver[UserSession](sessions),
+        }),
     )
 
     r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
@@ -74,13 +78,12 @@ func main() {
 
 ### 2. Session management
 
-`sessions.Manager` supports three modes:
+Two pieces work together. `sessions.Manager` keeps user sessions in Redis and hands their tokens out as a cookie or a bearer header. `api.Receive` works out who made each request: a user from their session, another service from its system token, or both when a service acts for a user. Handlers then read the result with `api.CallerOf`.
 
-| Mode | Transport | Backing |
+| Caller | Transport | Backing |
 |---|---|---|
-| Cookie | `Set-Cookie` header | Redis |
-| Bearer | `Authorization: Bearer <token>` | Redis |
-| Headless | `Authorization: <Scheme> <token>` | Stateless JWE |
+| User | `Set-Cookie` header or `Authorization: Bearer <token>` | Redis |
+| Service | `Authorization: <Scheme> <token>` | JWE system token, see [System tokens](#system-tokens) |
 
 ```go
 type UserSession struct {
@@ -100,34 +103,21 @@ func login(m *sessions.Manager) http.HandlerFunc {
         m.ToCookie(w, token, "/")
 
         // Bearer-based (same call, different transport)
-        // m.ToAuth(w, token, false)
-
-        // Headless / API key (stateless JWT)
-        // token, err = m.NewHeadlessSession(sess)
-        // m.ToAuth(w, token, true)
+        // m.ToAuth(w, token)
 
         w.WriteHeader(http.StatusNoContent)
     }
 }
 
-// --- Middleware: require authenticated session ---
-func requireAuth(m *sessions.Manager) func(http.Handler) http.Handler {
-    return func(next http.Handler) http.Handler {
-        return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-            var sess UserSession
-            api.Load(m, r, &sess) // panics with 401 on failure
-            next.ServeHTTP(w, r)
-        })
-    }
-}
+// --- Routes: require a caller ---
+r.With(api.RequireUser[UserSession]).Get("/profile", getProfile)
+r.With(api.RequireSystem).Post("/internal/sync", sync)
 
-// --- In a handler: read the session ---
-func getProfile(m *sessions.Manager) http.HandlerFunc {
-    return func(w http.ResponseWriter, r *http.Request) {
-        var sess UserSession
-        api.Load(m, r, &sess)
-        json.NewEncoder(w).Encode(sess)
-    }
+// --- In a handler: read the caller ---
+func getProfile(w http.ResponseWriter, r *http.Request) {
+    caller := api.CallerOf[UserSession](r.Context())
+    // caller.User is the user; caller.System names the service, if one called
+    json.NewEncoder(w).Encode(caller.User)
 }
 
 // --- Logout ---
@@ -138,6 +128,18 @@ func logout(m *sessions.Manager) http.HandlerFunc {
     }
 }
 ```
+
+#### System tokens
+
+A service calls another with `Authorization: <Scheme> <token>`. The token is a [`jwt`](#jwt) token holding:
+
+```json
+{ "service": "booking", "user": { "user_id": 7, "role": "admin" } }
+```
+
+`service` is required and must match the token's `kid`, so one service can't pass itself off as another. `user` is optional and is the user the service is acting for. These are the same tokens octonet services send and accept.
+
+`Receive` answers 401 for a system token that is bad or expired, or that names the wrong service. A request with no credentials, or with a session that has ended, simply has no caller; it is `RequireUser` and `RequireSystem` that turn that into a 401.
 
 ---
 
@@ -188,6 +190,8 @@ http.SetCookie(w, ck)
 ### 5. Inter-service requests
 
 `ajax.Client` propagates request IDs and authentication across internal service calls.
+
+> **Note:** the headless requests below sign tokens without a `kid` and with whatever data you pass. `api.Receive` won't accept them until `ajax` mints [system tokens](#system-tokens).
 
 ```go
 client := ajax.NewClient(ajax.Config{
@@ -251,16 +255,26 @@ type Err struct {
 | Function | Description |
 |---|---|
 | `Recoverer(env string)` | Recovers panics. Writes `api.Err` as JSON. Prints stack trace in `dev`/`test`. Returns 504 on deadline exceeded |
-| `Headless(manager)` | Requires a valid headless (JWE) token on every request. Panics 401 otherwise |
+| `Receive[U](ReceiveConfig[U])` | Sets the request's caller. Panics 401 on a bad system token, 500 if `User` fails |
+| `RequireUser[U]` | Panics 401 unless the request has a user of type `U` |
+| `RequireSystem` | Panics 401 unless another service made the request |
 
-#### Session helpers (panic on 401)
+#### Caller
 
-| Function | Description |
-|---|---|
-| `Load(m, r, v)` | Tries `Authorization` header, falls back to cookie |
-| `LoadBearer(m, r, v)` | Requires `Authorization: Bearer <token>` |
-| `LoadCookie(m, r, v)` | Requires session cookie |
-| `LoadHeadless(m, r, v)` | Requires headless JWE token |
+```go
+type Caller[U any] struct {
+    System string // calling service, from a verified system token
+    User   *U     // from the system token or ReceiveConfig.User
+}
+
+type ReceiveConfig[U any] struct {
+    Scheme string                               // scheme of system tokens
+    Keys   jwt.Keys                             // secrets of services allowed to call, by kid
+    User   func(*http.Request) (*U, error)      // e.g. sessions.Resolver; nil user means none
+}
+```
+
+`CallerOf[U](ctx) Caller[U]` reads the caller. `U` must be the type given to `Receive`; any other type reads as no user.
 
 #### Response helpers
 
@@ -273,7 +287,7 @@ type Err struct {
 ### `sessions`
 
 ```go
-func NewManager(store tokens.Store, secret []byte, config Config) *Manager
+func NewManager(store tokens.Store, config Config) *Manager
 ```
 
 **Config fields:**
@@ -281,8 +295,6 @@ func NewManager(store tokens.Store, secret []byte, config Config) *Manager
 | Field | Default | Description |
 |---|---|---|
 | `IsProduction` | `false` | Enables `Secure` + `SameSite` on cookies |
-| `HeadlessScheme` | `"API"` | Authorization scheme for JWE tokens |
-| `HeadlessDuration` | `BearerDuration` | TTL for headless tokens |
 | `BearerDuration` | `1h` | TTL for bearer tokens |
 | `CookieKey` | `"anansi_session"` | Cookie name |
 | `CookieDuration` | `BearerDuration` | TTL for cookie sessions |
@@ -292,14 +304,15 @@ func NewManager(store tokens.Store, secret []byte, config Config) *Manager
 | Method | Description |
 |---|---|
 | `NewSession(ctx, key, v) (string, error)` | Starts a new Redis-backed session for `key`; its other sessions keep working |
-| `NewHeadlessSession(v) (string, error)` | Creates a stateless JWE token |
 | `ToCookie(w, token, path)` | Writes token to a secure cookie |
-| `ToAuth(w, token, isHeadless)` | Writes token to `Authorization` header |
+| `ToAuth(w, token)` | Writes token to the `Authorization` header as a bearer token |
 | `FromCookie(r, v) error` | Reads + extends cookie session |
-| `FromAuth(r, v) error` | Reads bearer or headless token |
+| `FromAuth(r, v) error` | Reads + extends bearer session |
 | `Load(r, v) error` | Tries auth header, falls back to cookie |
-| `LogoutCookie(r, w) error` | Revokes cookie session, clears cookie |
-| `LogoutAuth(r) error` | Revokes bearer session (headless is stateless, no-op) |
+| `LogoutCookie(r, w) error` | Ends cookie session, clears cookie |
+| `LogoutAuth(r) error` | Ends bearer session |
+
+`Resolver[U](m)` turns the manager into `ReceiveConfig.User`. A request with no usable session (none sent, wrong scheme, or ended) has no user; only failures such as Redis being unreachable are errors.
 
 **Errors:** `ErrEmptyHeader`, `ErrHeaderFormat`, `ErrUnsupportedScheme`, `ErrEmptyAuthCookie`
 

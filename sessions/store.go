@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/noxecane/anansi/html"
-	"github.com/noxecane/anansi/jwt"
 	"github.com/noxecane/anansi/tokens"
 )
 
@@ -16,7 +15,6 @@ var ClearCookie struct{}
 
 const (
 	DefaultSessionKey      = "anansi_session"
-	DefaultHeadlessScheme  = "API"
 	DefaultSessionDuration = time.Hour
 )
 
@@ -26,32 +24,25 @@ var (
 	ErrHeaderFormat = errors.New("incorrect authorization header format")
 	// ErrEmptyHeader is returned when the authorization header is not set
 	ErrEmptyHeader = errors.New("empty authorization header")
-	// ErrUnsupportedScheme is returned when the scheme is either not bearer nor the set custom scheme
+	// ErrUnsupportedScheme is returned when the scheme is not bearer
 	ErrUnsupportedScheme = errors.New("unsupported authorization scheme")
 	// ErrEmptyAuthCookie is returned when the authentication cookie is not set
 	ErrEmptyAuthCookie = errors.New("no cookie set for session")
 )
 
+// Manager carries user sessions in a cookie or a bearer Authorization header.
 type Manager struct {
-	store           tokens.Store
-	secret          []byte
-	isProd          bool
-	scheme          string
-	cookieKey       string
-	cookieTimeout   time.Duration
-	headlessTimeout time.Duration
-	bearerTimeout   time.Duration
+	store         tokens.Store
+	isProd        bool
+	cookieKey     string
+	cookieTimeout time.Duration
+	bearerTimeout time.Duration
 }
 
 // Config defines particular controls for session management
 type Config struct {
 	// Signals whether the app is running in a production environment
 	IsProduction bool
-	// The scheme to recognise for headless requests. defaults to
-	// DefaultHeadlessScheme
-	HeadlessScheme string
-	// How long each headless session should last. Defaults to one hour
-	HeadlessDuration time.Duration
 	// How long bearer sessions should last. Defaults to DefaultSessionDuration
 	BearerDuration time.Duration
 	// The name of the server cookie the session token is written to
@@ -60,17 +51,9 @@ type Config struct {
 	CookieDuration time.Duration
 }
 
-func NewManager(store tokens.Store, secret []byte, config Config) *Manager {
-	if config.HeadlessScheme == "" {
-		config.HeadlessScheme = DefaultHeadlessScheme
-	}
-
+func NewManager(store tokens.Store, config Config) *Manager {
 	if config.BearerDuration == 0 {
 		config.BearerDuration = DefaultSessionDuration
-	}
-
-	if config.HeadlessDuration == 0 {
-		config.HeadlessDuration = config.BearerDuration
 	}
 
 	if config.CookieDuration == 0 {
@@ -82,14 +65,11 @@ func NewManager(store tokens.Store, secret []byte, config Config) *Manager {
 	}
 
 	return &Manager{
-		store:           store,
-		secret:          secret,
-		isProd:          config.IsProduction,
-		scheme:          config.HeadlessScheme,
-		cookieKey:       config.CookieKey,
-		cookieTimeout:   config.CookieDuration,
-		bearerTimeout:   config.BearerDuration,
-		headlessTimeout: config.HeadlessDuration,
+		store:         store,
+		isProd:        config.IsProduction,
+		cookieKey:     config.CookieKey,
+		cookieTimeout: config.CookieDuration,
+		bearerTimeout: config.BearerDuration,
 	}
 }
 
@@ -99,24 +79,15 @@ func (m *Manager) NewSession(ctx context.Context, key string, v any) (string, er
 	return m.store.Commission(ctx, key, v, m.cookieTimeout)
 }
 
-// NewHeadlessSession creates a new stateless session token
-func (m *Manager) NewHeadlessSession(v any) (string, error) {
-	return jwt.Encode(m.secret, m.headlessTimeout, v, "")
-}
-
 // ToCookie writes a session token to an HTTP cookie
 func (m *Manager) ToCookie(w http.ResponseWriter, token string, path string) {
 	ck := &http.Cookie{Name: m.cookieKey, Value: token, Path: path}
 	http.SetCookie(w, html.SecureCookie(m.isProd, ck))
 }
 
-// ToAuth writes a session token to the Authorization header
-func (m *Manager) ToAuth(w http.ResponseWriter, token string, isHeadless bool) {
-	scheme := "Bearer"
-	if isHeadless {
-		scheme = m.scheme
-	}
-	w.Header().Set("Authorization", scheme+" "+token)
+// ToAuth writes a session token to the Authorization header as a bearer token
+func (m *Manager) ToAuth(w http.ResponseWriter, token string) {
+	w.Header().Set("Authorization", "Bearer "+token)
 }
 
 // FromCookie loads a session from the request's cookie
@@ -128,22 +99,18 @@ func (m *Manager) FromCookie(r *http.Request, v any) error {
 	return m.store.Extend(r.Context(), ck.Value, m.cookieTimeout, v)
 }
 
-// FromAuth loads a session from the Authorization header (supports both bearer and headless)
+// FromAuth loads a session from a bearer Authorization header
 func (m *Manager) FromAuth(r *http.Request, v any) error {
 	scheme, token, err := getAuthorization(r)
 	if err != nil {
 		return err
 	}
 
-	switch scheme {
-	case "bearer":
-		return m.store.Extend(r.Context(), token, m.bearerTimeout, v)
-	case strings.ToLower(m.scheme):
-		_, err := jwt.Decode(jwt.Key(m.secret), token, v)
-		return err
-	default:
+	if scheme != "bearer" {
 		return ErrUnsupportedScheme
 	}
+
+	return m.store.Extend(r.Context(), token, m.bearerTimeout, v)
 }
 
 // Load attempts to load a session from either Authorization header or cookie
@@ -161,6 +128,28 @@ func (m *Manager) Load(r *http.Request, v any) error {
 		}
 		// Return original auth error if cookie also fails
 		return err
+	}
+}
+
+// Resolver finds the request's user from its session, for api.Receive. A request
+// without a usable session has no user; only failures like an unreachable store
+// are errors.
+func Resolver[U any](m *Manager) func(*http.Request) (*U, error) {
+	return func(r *http.Request) (*U, error) {
+		var u U
+		err := m.Load(r, &u)
+		switch {
+		case err == nil:
+			return &u, nil
+		case errors.Is(err, ErrEmptyHeader),
+			errors.Is(err, ErrEmptyAuthCookie),
+			errors.Is(err, ErrHeaderFormat),
+			errors.Is(err, ErrUnsupportedScheme),
+			errors.Is(err, tokens.ErrTokenNotFound):
+			return nil, nil
+		default:
+			return nil, err
+		}
 	}
 }
 
@@ -189,17 +178,18 @@ func (m *Manager) LogoutCookie(r *http.Request, w http.ResponseWriter) error {
 	return nil
 }
 
-// LogoutAuth revokes a session token from Authorization header
+// LogoutAuth ends the session of a bearer Authorization header
 func (m *Manager) LogoutAuth(r *http.Request) error {
 	scheme, token, err := getAuthorization(r)
 	if err != nil {
 		return err
 	}
-	// Only revoke stateful tokens (bearer), headless tokens are stateless
-	if scheme == "bearer" {
-		return m.store.Decommission(r.Context(), token, &ClearCookie)
+
+	if scheme != "bearer" {
+		return ErrUnsupportedScheme
 	}
-	return nil // Headless tokens don't need revocation
+
+	return m.store.Decommission(r.Context(), token, &ClearCookie)
 }
 
 func getAuthorization(r *http.Request) (string, string, error) {
