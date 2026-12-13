@@ -114,6 +114,59 @@ Add the dependencies with `go get github.com/jackc/pgx/v5@latest github.com/uptr
 github.com/golang-migrate/migrate/v4`, then `go mod tidy` for the rest. Migration files are
 `sql/0001_<name>.up.sql` (and `.down.sql`), applied in order, each once.
 
+## Domain rules the database enforces
+
+When a domain rule can be written as a constraint, write it in the migration and give it a
+name: an email belongs to one account (`UNIQUE`), a score belongs to a real player (a
+foreign key), a balance never goes below zero (`CHECK`). Then, in the system's package
+(`internal/accounts/` and the like, [engineering.md](engineering.md)), turn that
+constraint's refusal into the domain's own error, by name. The rule is enforced in one
+place, and the code says which rule a refusal broke.
+
+```sql
+CREATE TABLE users (
+    id    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    email text NOT NULL,
+    name  text NOT NULL,
+    CONSTRAINT users_email_key UNIQUE (email)
+);
+```
+
+In `internal/config/postgres.go` (importing `github.com/jackc/pgx/v5/pgconn`):
+
+```go
+// Violates reports whether err is Postgres refusing a write because of the named
+// constraint: a UNIQUE, a foreign key, or a CHECK.
+func Violates(err error, constraint string) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, "23") && pgErr.ConstraintName == constraint
+}
+```
+
+In the system package:
+
+```go
+// ErrEmailTaken means another account already has the email.
+var ErrEmailTaken = errors.New("accounts: email already has an account")
+
+func (s *Service) Create(ctx context.Context, email, name string) error {
+	_, err := s.db.NewInsert().Model(&User{Email: email, Name: name}).Exec(ctx)
+	if config.Violates(err, "users_email_key") {
+		return ErrEmailTaken
+	}
+	return err
+}
+```
+
+The page turns `ErrEmailTaken` into a message for the visitor ([web.md](web.md)).
+
+- **Every domain constraint gets a name and an error.** A refusal the code doesn't map is a
+  constraint nobody expected to fire: a bug, answered as a 500.
+- **Write and catch; don't check first.** Another request can take the email between a
+  check and an insert. The constraint is the only check that holds.
+- **`NOT NULL` isn't mapped.** A missing value is caught by the form's own checks before
+  the write; if one reaches the database, it's a bug.
+
 ## Choices that matter
 
 - **Before launch there is one schema version.** Change the existing migration files in
