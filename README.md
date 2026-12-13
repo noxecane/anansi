@@ -8,6 +8,8 @@ Helpers for building Go web services with [chi](https://github.com/go-chi/chi): 
 go get github.com/noxecane/anansi
 ```
 
+Upgrading from v0.22? [CHANGELOG.md](CHANGELOG.md) maps every removed or changed API to its replacement.
+
 ## Starting a new app
 
 Read [`standards/`](standards/README.md) first. It says how our apps are built, with snippets to copy: the stack and code rules, `main.go`, the middleware stack, server-rendered pages, the database. This README says what anansi's packages do; the standards say how an app puts them together.
