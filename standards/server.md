@@ -163,7 +163,7 @@ func main() {
 - **`/health` checks what the app can't work without** (database, Redis) and answers 200 or
   503, nothing more: no user, no page. Its checks use `r.Context()`, which `net/http`
   cancels when the prober gives up and closes the connection, so the prober's timeout
-  (`timeout_seconds` in the app spec) is the deadline.
+  (`timeout_seconds` in the app spec, [deploy.md](deploy.md)) is the deadline.
 - **Probes and static files sit outside the stack.** A load balancer checks `/health`
   every few seconds and every page pulls several assets; through `requests.Log` each of
   those requests writes two lines, burying the ones that matter. They skip Recoverer and
