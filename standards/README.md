@@ -33,4 +33,7 @@ Read them in this order when starting an app.
 4. [Web pages](web.md): server-rendered pages with Templ and HTMX, error pages, static files.
 5. [Database](database.md): Postgres, migrations, and tests against a real database.
 
+Optional, when the app runs on DigitalOcean App Platform: [Deploy](deploy.md), the Dockerfile and
+the committed app spec.
+
 When an app finds a better way, change the standard here, so the next app starts from it.
