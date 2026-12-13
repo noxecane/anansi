@@ -3,12 +3,9 @@ package anansi
 import (
 	"io"
 	"os"
-	"regexp"
 
 	"github.com/rs/zerolog"
 )
-
-var DumpLog = regexp.MustCompile("(?i)kube-probe|prometheus")
 
 // NewLogger writes JSON lines to stdout, and to any extra writers, e.g. a
 // loki.Writer, each line with the service and host.
