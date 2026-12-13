@@ -34,8 +34,8 @@ router.Use(
     middleware.ClientIPFromHeader("Do-Connecting-Ip"), // your proxy's client IP header
     requests.AttachLogger(log, "password"),            // body fields to redact in logs
     requests.Log,
-    api.RecovererHTML(env.AppEnv, pages.ErrorPage),    // api.Recoverer for an API-only app
     middleware.Timeout(15*time.Second),
+    api.RecovererHTML(env.AppEnv, pages.ErrorPage),    // api.Recoverer for an API-only app
     api.Receive(api.ReceiveConfig[accounts.User]{
         User: sessions.Resolver[accounts.User](sessionManager),
     }),

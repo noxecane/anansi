@@ -9,8 +9,8 @@ func stack(router chi.Router, env config.Env, log zerolog.Logger, sessionManager
 		middleware.ClientIPFromHeader("Do-Connecting-Ip"),
 		requests.AttachLogger(log, "password", "token"), // plus your own secret body fields
 		requests.Log,
-		api.RecovererHTML(env.AppEnv, pages.ErrorPage), // api.Recoverer for an API-only app
 		middleware.Timeout(15*time.Second),
+		api.RecovererHTML(env.AppEnv, pages.ErrorPage), // api.Recoverer for an API-only app
 		api.Receive(api.ReceiveConfig[accounts.User]{
 			User: sessions.Resolver[accounts.User](sessionManager),
 		}),
@@ -27,10 +27,13 @@ anansi's.
 1. **Client IP first**, so every log line has the visitor's address, not the proxy's.
 2. **AttachLogger, then Log**: a logger on the request, with the paths to redact, then a
    line when the request arrives and one when it's answered.
-3. **Recoverer under the logger**, so a panic is logged with the request it happened in,
-   and over everything that can panic, `Receive` included.
-4. **Timeout under Recoverer**: the deadline covers looking up the user and the handlers,
-   and a handler that panics after the deadline is still caught.
+3. **Timeout under the logger**, so the deadline covers recovering, looking up the user
+   and the handlers, and the logged response carries the timeout's status.
+4. **Recoverer under Timeout**, so a panic is logged with the request it happened in, and
+   Recoverer sees the deadline: a handler that panics after it gets a 504 error page. With
+   Recoverer above Timeout, chi has already sent 504 by the time Recoverer runs, and the
+   visitor gets a 504 status with a 500 body. Recoverer sits over everything that can
+   panic, `Receive` included.
 5. **Receive** sets the caller: the signed-in user from their session cookie or bearer
    token. Handlers read it with `api.CallerOf[accounts.User](r.Context())`, and routes that
    need one use `api.RequireUser[accounts.User]`.
@@ -51,7 +54,11 @@ anansi's.
 - **Service tokens only when other services call you.** With no `Scheme` in
   `ReceiveConfig`, `Receive` reads users only. A service that takes calls from others adds
   `Scheme` and `Keys` (see anansi's README, Service tokens).
-- **A handler that sees `ctx.Err()` just returns, without writing.** `Timeout` sets status 504
-  once the deadline has passed, but only if nothing was written yet.
+- **Past the deadline, a handler panics a 504; it doesn't return quietly.** chi's `Timeout`
+  only sets status 504, and only if nothing was written yet; it writes no body. A handler
+  that sees `ctx.Err()` and returns leaves the visitor an empty 504. Panic
+  `api.Err{Code: http.StatusGatewayTimeout, Message: "That took too long. Try again."}`
+  instead, and Recoverer answers with the error page (or JSON); give it a `Message`, since
+  the page and toast show it as is. A handler that never checks `ctx.Err()` still ends in chi's empty 504.
 - **Compress needs a `Content-Type`.** It skips responses without one; the page `render`
   sets it (web.md).
