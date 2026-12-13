@@ -1,6 +1,8 @@
 # Middleware
 
-Every request passes through the same middleware, in this order, before any route.
+Every request to the app's pages passes through the same middleware, in this order, before any
+route. `/health` and static files are mounted outside it, so they don't fill the logs
+([server.md](server.md)).
 
 ```go
 // stack is every app's middleware, in order (see below for why).

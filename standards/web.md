@@ -127,8 +127,9 @@ router, still gets JSON.
   required.
 - **HTMX is served from `public/js`,** not a CDN: the page works when a CDN is down, and the
   version is the one the app was built and tested with.
-- **Static files** are served from `public/` under `/public/` by the standard library:
-  `router.Handle("/public/*", http.StripPrefix("/public/", http.FileServer(http.Dir("public"))))`.
+- **Static files** are served from `public/` under `/public/` by the standard library, outside
+  the logged stack so assets don't fill the logs ([server.md](server.md)):
+  `router.With(middleware.Compress(5)).Handle("/public/*", http.StripPrefix("/public/", http.FileServer(http.Dir("public"))))`.
 - **Cookies the app sets itself** are `HttpOnly`, and in production `Secure` with
   `SameSite: http.SameSiteLaxMode` (`Strict` for anything that changes state). Session
   cookies come from `sessions.Manager.ToCookie`, which does this already.
