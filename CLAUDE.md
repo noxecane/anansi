@@ -30,6 +30,8 @@
 │   └── jwt.go            # JWE token encoding/decoding
 ├── logs/                  # Shared log fields (req/res/axios_*/err), redaction, fingerprints
 │   └── logs.go
+├── loki/                  # Ships log lines to Grafana Loki, like octonet
+│   └── loki.go
 ├── postgres/              # PostgreSQL utilities
 │   └── migrate.go        # Database migrations
 ├── requests/              # HTTP request processing
