@@ -35,8 +35,10 @@ func main() {
         log.Fatal(err)
     }
 
-    logger := anansi.NewLogger(env.Name)
-    redis  := redis.NewClient(&redis.Options{Addr: "localhost:6379"})
+    // stdout, plus Loki when LOKI_URL is set
+    shipper := loki.New(loki.Config{URL: os.Getenv("LOKI_URL"), Labels: map[string]string{"service": env.Name}})
+    logger  := anansi.NewLogger(env.Name, shipper)
+    redis   := redis.NewClient(&redis.Options{Addr: "localhost:6379"})
 
     tokenStore := tokens.NewStore(redis)
     sessions   := sessions.NewManager(tokenStore, sessions.Config{
@@ -72,6 +74,11 @@ func main() {
 
     <-ctx.Done()
     srv.Shutdown(context.Background())
+
+    // send the last lines to Loki, waiting at most 5s
+    done, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+    defer cancel()
+    shipper.Close(done)
 }
 ```
 
@@ -225,7 +232,7 @@ Use a plain `http.Client` for third-party APIs, so they never see a service toke
 | Symbol | Signature | Description |
 |---|---|---|
 | `LoadEnv` | `(env any) error` | Loads `.env` file then maps env vars into `env` using `envconfig` |
-| `NewLogger` | `(service string) zerolog.Logger` | Structured zerolog logger with `service` and `host` fields |
+| `NewLogger` | `(service string, extra ...io.Writer) zerolog.Logger` | Structured zerolog logger with `service` and `host` fields, writing to stdout and any `extra` writers (e.g. a `loki.Writer`) |
 | `WithCancel` | `(parent context.Context) (context.Context, context.CancelFunc)` | Like `context.WithCancel` but also cancels on `SIGINT`/`SIGTERM` |
 | `SimpleMap` | `(m map[string][]string) map[string]interface{}` | Flattens header/query maps; lowercases keys |
 
@@ -383,6 +390,25 @@ Bodies are logged when JSON. Secrets are kept out:
 - `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie` values, and every query value, become fingerprints like `Bearer [REDACTED sha256:3f9a1c2e]`: the first 8 hex characters of their SHA-256, the same as octonet's, so you can tell whether two requests used the same token without seeing it.
 
 Search `[REDACTED` to find every redaction. Outside an HTTP request (jobs), put a logger and paths in the context with `logs.With(ctx, logger, paths...)`. The helpers that build the fields (`Fingerprint`, `Headers`, `URL`, `JSON`, `Request`, `Response`, `Outgoing`, `Err`) are exported for your own fields.
+
+---
+
+### `loki`
+
+Ships log lines to [Grafana Loki](https://grafana.com/docs/loki/latest/) the way octonet does, so Go and Node lines land in the same streams.
+
+```go
+func New(config Config) *Writer
+```
+
+**Config fields:** `URL` (empty ships nothing, so `os.Getenv("LOKI_URL")` can be passed as is), `Labels map[string]string`, `BatchSize` (100), `Interval` (1s), `MaxQueue` (10,000), `Timeout` (5s)
+
+- `Writer` is a `zerolog.LevelWriter`: give it to `anansi.NewLogger(service, w)` or `zerolog.MultiLevelWriter`. Each line goes to `<URL>/loki/api/v1/push` as is, in a stream labelled with `Labels` plus `level` (`info`, `error`, …), so `{service="billing", level="error"}` works for Go and Node alike.
+- Lines are sent in the background, a batch at a time: when `BatchSize` lines are waiting, and every `Interval`. Writing never waits for Loki.
+- When Loki is unreachable a batch is dropped, not retried, and the oldest lines go past `MaxQueue`. One line on stderr says shipping stopped, one says it's back. Stdout gets every line regardless.
+- `Flush(ctx)` sends everything written so far; `Close(ctx)` does that and stops. Call `Close` before the app exits.
+
+Keep labels few and fixed (`service`, maybe `env`): Loki indexes every distinct value, so ids belong in the line, where `| json` still filters on them.
 
 ---
 
