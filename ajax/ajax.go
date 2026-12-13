@@ -1,6 +1,6 @@
 // Package ajax calls other services. Every request carries a service token that
 // names this service and the user it acts for, which api.Receive reads on the
-// other side.
+// other side, and a traceparent that continues the trace of the work making it.
 package ajax
 
 import (
@@ -110,6 +110,7 @@ func (s signer) RoundTrip(req *http.Request) (*http.Response, error) {
 	// a RoundTripper mustn't change the request it's given
 	signed := req.Clone(req.Context())
 	signed.Header.Set("Authorization", s.config.Scheme+" "+token)
+	signed.Header.Set(logs.TraceparentHeader, logs.Traceparent(req.Context()))
 
 	log := zerolog.Ctx(req.Context())
 	if log.GetLevel() == zerolog.Disabled {
