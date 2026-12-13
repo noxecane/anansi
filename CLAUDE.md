@@ -7,7 +7,7 @@
 - **Language**: Go 1.23.0+ (toolchain go1.24.1)
 - **License**: MIT
 - **Architecture**: Modular library with focused packages
-- **Main Dependencies**: go-chi, zerolog, Redis, JWT, PostgreSQL migration tools
+- **Main Dependencies**: go-chi, zerolog, go-redis, go-jose (JWE), jsoniter
 
 ## Directory Structure
 
@@ -21,9 +21,6 @@
 ├── ajax/                  # Calling other services
 │   └── ajax.go           # http.Client that signs requests with service tokens
 ├── internal/caller/       # Caller in the request context, shared by api and ajax
-├── html/                  # HTML/template utilities
-│   ├── cookies.go        # Cookie management
-│   └── files.go          # File serving utilities
 ├── json/                  # JSON processing
 │   └── jsoniter.go       # Fast JSON marshaling/unmarshaling
 ├── jwt/                   # JWT token management
@@ -32,21 +29,17 @@
 │   └── logs.go
 ├── loki/                  # Ships log lines to Grafana Loki, like octonet
 │   └── loki.go
-├── postgres/              # PostgreSQL utilities
-│   └── migrate.go        # Database migrations
 ├── requests/              # HTTP request processing
 │   ├── body.go           # Request body reading
 │   └── middleware.go     # Request middleware
 ├── responses/             # HTTP response utilities
 │   └── send.go           # Response sending utilities
+├── standards/             # How apps on anansi are built: docs + snippets apps copy (not code)
 ├── sessions/              # Session management
 │   └── store.go          # Session store implementation
 ├── tokens/                # Token management
 │   └── redis_store.go    # Redis-based token storage
-├── env.go                 # Environment configuration
-├── http.go                # HTTP utilities
-├── logging.go             # Logging configuration
-└── server.go              # Server utilities with graceful shutdown
+└── logging.go             # NewLogger
 ```
 
 ## Key Features & Components
@@ -169,17 +162,7 @@ Key components use interfaces for flexibility:
 
 ## Configuration
 
-### Environment Loading
-```go
-// embed basic env in your env struct
-type AppEnv struct {
-    anansi.BasicEnv
-    // your custom fields
-}
-
-env := &AppEnv{}
-err := anansi.LoadEnv(env) // loads from .env file and environment
-```
+Config loading, static files, cookies, graceful shutdown and migrations are not in anansi: apps write them from `standards/` (server.md, web.md, database.md).
 
 ### Session Configuration
 ```go
@@ -218,8 +201,7 @@ The codebase follows Go testing conventions:
 
 ```go
 func main() {
-    env := &AppEnv{}
-    anansi.LoadEnv(env)
+    env, _ := config.Load() // standards/server.md
     
     logger := anansi.NewLogger(env.ServiceName)
     

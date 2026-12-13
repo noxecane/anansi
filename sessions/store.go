@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/noxecane/anansi/html"
 	"github.com/noxecane/anansi/tokens"
 )
 
@@ -82,7 +81,7 @@ func (m *Manager) NewSession(ctx context.Context, key string, v any) (string, er
 // ToCookie writes a session token to an HTTP cookie
 func (m *Manager) ToCookie(w http.ResponseWriter, token string, path string) {
 	ck := &http.Cookie{Name: m.cookieKey, Value: token, Path: path}
-	http.SetCookie(w, html.SecureCookie(m.isProd, ck))
+	http.SetCookie(w, m.secure(ck))
 }
 
 // ToAuth writes a session token to the Authorization header as a bearer token
@@ -173,7 +172,7 @@ func (m *Manager) LogoutCookie(r *http.Request, w http.ResponseWriter) error {
 		MaxAge:  -1,
 	}
 
-	http.SetCookie(w, html.SecureCookie(m.isProd, ck))
+	http.SetCookie(w, m.secure(ck))
 
 	return nil
 }
@@ -206,4 +205,15 @@ func getAuthorization(r *http.Request) (string, string, error) {
 	}
 
 	return strings.ToLower(splitAuth[0]), splitAuth[1], nil
+}
+
+// secure keeps a session cookie away from scripts (HttpOnly) and, in production,
+// to HTTPS and same-site requests.
+func (m *Manager) secure(ck *http.Cookie) *http.Cookie {
+	ck.HttpOnly = true
+	ck.Secure = m.isProd
+	if m.isProd {
+		ck.SameSite = http.SameSiteLaxMode
+	}
+	return ck
 }
