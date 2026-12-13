@@ -170,6 +170,14 @@ func createBooking(w http.ResponseWriter, r *http.Request) {
 }
 ```
 
+Apps that render pages use `api.RecovererHTML(env, page)` instead. Browsers and HTMX requests then get your error page, and API calls still get JSON:
+
+```go
+router.Use(api.RecovererHTML(env.AppEnv, func(w http.ResponseWriter, r *http.Request, err api.Err) {
+    render(w, r, err.Code, pages.Error(err.Message)) // render buffers, then writes
+}))
+```
+
 ---
 
 ### 4. Static files and cookies
@@ -257,7 +265,8 @@ type Err struct {
 
 | Function | Description |
 |---|---|
-| `Recoverer(env string)` | Recovers panics. Writes `api.Err` as JSON. Prints stack trace in `dev`/`test`. Returns 504 on deadline exceeded |
+| `Recoverer(env string)` | Recovers panics. Writes `api.Err` as JSON. Logs the stack of other panics (and prints it in `dev`/`test`), answering 500, or 504 on deadline exceeded |
+| `RecovererHTML(env, page ErrorPage)` | `Recoverer` for apps that render pages: a page load or HTMX request gets `page(w, r, err)` instead of JSON, so page handlers panic like API handlers. Unexpected panics reach `page` as an `Err` with only the status text. If `page` panics, the JSON answer is sent instead |
 | `Receive[U](ReceiveConfig[U])` | Sets the request's caller. Panics 401 on a bad service token, 500 if `User` fails |
 | `RequireUser[U]` | Panics 401 unless the request has a user of type `U` |
 | `RequireService` | Panics 401 unless another service made the request |

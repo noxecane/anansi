@@ -14,7 +14,11 @@ import (
 func Error(r *http.Request, w http.ResponseWriter, err Err) {
 	raw, _ := json.Marshal(err)
 	responses.Send(w, err.Code, raw)
+	logErr(r, err)
+}
 
+// logErr logs err at error, with its data redacted.
+func logErr(r *http.Request, err Err) {
 	zerolog.Ctx(r.Context()).Error().
 		Interface("err", errField(err, logs.Paths(r.Context()))).
 		Msg("")
