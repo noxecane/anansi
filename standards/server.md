@@ -160,4 +160,5 @@ func main() {
 - **`/health` checks what the app can't work without** (database, Redis) and answers 200 or
   503, nothing more: no user, no page.
 - **Background jobs run in the same process** under the same `ctx`, so they stop with the
-  server. A job's work gets its own logger context: `logs.With(ctx, log, paths...)`.
+  server. Each run of a job starts its own trace, so its lines share a `trace_id`:
+  `ctx := logs.Start(ctx, log.With().Str("job", "nightly-sync").Logger(), "", paths...)`.

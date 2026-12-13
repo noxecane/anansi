@@ -149,7 +149,7 @@ router.Use(api.RecovererHTML(env.AppEnv, func(w http.ResponseWriter, r *http.Req
 
 ### Log
 
-`requests.Log` writes a line when a request arrives and one when it's answered, with the request and response (JSON bodies included); errors, outgoing calls and the calling service are logged too. The fields match octonet's, and credentials and the body fields you name are kept out (see [`logs`](#logs)).
+`requests.Log` writes a line when a request arrives and one when it's answered, with the request and response (JSON bodies included); errors, outgoing calls and the calling service are logged too. Every line of a request carries its `trace_id`, continued from the caller's `traceparent` header when it sent one. The fields match octonet's, and credentials and the body fields you name are kept out (see [`logs`](#logs)).
 
 ```go
 // stdout, plus Loki when LOKI_URL is set
@@ -162,15 +162,15 @@ router.Use(requests.AttachLogger(log, "password", "card.number"), requests.Log)
 // in a handler, add your own lines to the request's logger
 zerolog.Ctx(r.Context()).Info().Str("booking", id).Msg("booked")
 
-// in a job, outside any request
-ctx = logs.With(ctx, log, "password")
+// in a job, outside any request: one trace per run
+ctx = logs.Start(ctx, log.With().Str("job", "nightly-sync").Logger(), "", "password")
 ```
 
 ---
 
 ### Call another service
 
-`ajax.Client` is an `http.Client` for calling your other services. Every request it sends carries a fresh [service token](#service-tokens) naming this service and the user it acts for: the user of the request being handled, taken from the context `api.Receive` set. A user's own session token never leaves the service it was issued to.
+`ajax.Client` is an `http.Client` for calling your other services. Every request it sends carries a fresh [service token](#service-tokens) naming this service and the user it acts for: the user of the request being handled, taken from the context `api.Receive` set. A user's own session token never leaves the service it was issued to. Each request also carries a `traceparent` continuing the trace of the work making it, so the receiver's lines share its `trace_id`.
 
 ```go
 client := ajax.NewClient(ajax.Config{
@@ -338,7 +338,7 @@ Encrypted JWT (JWE, `dir` + A256GCM) in the same format as octonet's `jwt`, so G
 |---|---|
 | `ReadBody(r) ([]byte, error)` | Reads body without consuming it (safe to read again) |
 | `Timeout(d)` | Middleware that cancels the request's context after `d`, without writing a response |
-| `AttachLogger(log, paths...)` | Middleware that gives each request a copy of `log`, and the body paths its lines redact (e.g. `"password"`, `"card.number"`, matched at any depth) |
+| `AttachLogger(log, paths...)` | Middleware that gives each request a copy of `log` with `trace_id`, and the body paths its lines redact (e.g. `"password"`, `"card.number"`, matched at any depth). The trace continues the `traceparent` header when it's valid; see `logs.Start` |
 | `Log` | Logs `req` when a request arrives, and `req` with `res` when it's answered, at info. Place after `AttachLogger` and a chi `ClientIPFrom*` middleware, before `Recoverer` |
 
 ---
@@ -354,13 +354,18 @@ The log fields Go and Node services share, in octonet's shapes, so one Loki sear
 | `axios_req`, `axios_res` | `ajax.Client`, one line per call (error for 400+) | `{method, url, headers, data?}`, `{statusCode, headers, body?}` |
 | `err` | `api.Error`, `api.Recoverer`, `ajax.Client` | `{message, name, stack?, code?, data?}` |
 | `caller_service` | `api.Receive` | the calling service, on every later line of the request |
+| `trace_id` | `logs.Start` (via `AttachLogger`) | 32 hex characters, the W3C trace id; on every line of a request or job |
 
 Bodies are logged when JSON. Secrets are kept out:
 
 - body fields at the paths given to `AttachLogger` (and `err.data`) become `[REDACTED]`;
 - `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie` values, and every query value, become fingerprints like `Bearer [REDACTED sha256:3f9a1c2e]`: the first 8 hex characters of their SHA-256, the same as octonet's, so you can tell whether two requests used the same token without seeing it.
 
-Search `[REDACTED` to find every redaction. Outside an HTTP request (jobs), put a logger and paths in the context with `logs.With(ctx, logger, paths...)`. The helpers that build the fields (`Fingerprint`, `Headers`, `URL`, `IsJSON`, `JSON`, `Value`, `Request`, `Response`, `Outgoing`, `Err`, and `Paths` to read the context's redaction paths) are exported for your own fields.
+Search `[REDACTED` to find every redaction.
+
+**Traces.** `logs.Start(ctx, log, traceparent, paths...)` begins a unit of work: it continues `traceparent`'s trace when it's a valid W3C `traceparent` (version `00`, lower-case hex, non-zero ids), otherwise starts a new one, and attaches `log` with `trace_id` to the context. `AttachLogger` calls it with the request's header; a job calls it with `""`, so each run gets its own trace. `logs.TraceID(ctx)` reads the id (`""` outside one), and `logs.Traceparent(ctx)` is what to send with an outgoing call: the same trace with a new span id, as octonet does (`ajax.Client` sends it for you). `logs.With(ctx, log, paths...)` attaches a logger without starting a trace.
+
+The helpers that build the fields (`Fingerprint`, `Headers`, `URL`, `IsJSON`, `JSON`, `Value`, `Request`, `Response`, `Outgoing`, `Err`, and `Paths` to read the context's redaction paths) are exported for your own fields.
 
 ---
 

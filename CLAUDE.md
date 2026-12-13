@@ -25,7 +25,7 @@
 │   └── jsoniter.go       # Fast JSON marshaling/unmarshaling
 ├── jwt/                   # JWT token management
 │   └── jwt.go            # JWE token encoding/decoding
-├── logs/                  # Shared log fields (req/res/axios_*/err), redaction, fingerprints
+├── logs/                  # Shared log fields (req/res/axios_*/err, trace_id), redaction, fingerprints
 │   └── logs.go
 ├── loki/                  # Ships log lines to Grafana Loki, like octonet
 │   └── loki.go

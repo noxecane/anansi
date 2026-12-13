@@ -181,3 +181,45 @@ func TestLog(t *testing.T) {
 		}
 	})
 }
+
+func TestAttachLoggerTrace(t *testing.T) {
+	logOut := &bytes.Buffer{}
+	router := chi.NewRouter()
+	router.Use(AttachLogger(zerolog.New(logOut)), Log)
+	router.Get("/", func(w http.ResponseWriter, r *http.Request) {})
+
+	traces := func(traceparent string) []string {
+		logOut.Reset()
+		req := httptest.NewRequest("GET", "/", nil)
+		if traceparent != "" {
+			req.Header.Set("traceparent", traceparent)
+		}
+		router.ServeHTTP(httptest.NewRecorder(), req)
+
+		var ids []string
+		for _, raw := range bytes.Split(bytes.TrimSpace(logOut.Bytes()), []byte("\n")) {
+			var l struct {
+				TraceID string `json:"trace_id"`
+			}
+			if err := json.Unmarshal(raw, &l); err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, l.TraceID)
+		}
+		return ids
+	}
+
+	t.Run("continues the caller's trace on every line", func(t *testing.T) {
+		ids := traces("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+		if len(ids) != 2 || ids[0] != "4bf92f3577b34da6a3ce929d0e0e4736" || ids[1] != ids[0] {
+			t.Errorf("got %v", ids)
+		}
+	})
+
+	t.Run("starts a trace per request without one", func(t *testing.T) {
+		a, b := traces(""), traces("")
+		if len(a[0]) != 32 || a[0] != a[1] || a[0] == b[0] {
+			t.Errorf("got %v and %v", a, b)
+		}
+	})
+}

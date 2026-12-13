@@ -264,3 +264,26 @@ func TestClientLogs(t *testing.T) {
 		}
 	})
 }
+
+func TestTraceparent(t *testing.T) {
+	var got string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("traceparent")
+	}))
+	defer server.Close()
+
+	ctx := logs.Start(context.Background(), zerolog.Nop(), "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
+	res, err := newTestClient().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+
+	if !strings.HasPrefix(got, "00-4bf92f3577b34da6a3ce929d0e0e4736-") || strings.Contains(got, "00f067aa0ba902b7") {
+		t.Errorf("expected the trace with a new span, got %q", got)
+	}
+	if req.Header.Get("traceparent") != "" {
+		t.Error("expected the caller's request unchanged")
+	}
+}

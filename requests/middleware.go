@@ -51,11 +51,14 @@ func Timeout(timeout time.Duration) func(next http.Handler) http.Handler {
 }
 
 // AttachLogger gives each request its own copy of log, and the body paths its
-// log lines redact, e.g. "password" or "card.number" (see logs.With).
+// log lines redact, e.g. "password" or "card.number". Each request continues the
+// trace in its traceparent header, or starts one, and every line carries
+// trace_id (see logs.Start).
 func AttachLogger(log zerolog.Logger, paths ...string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			next.ServeHTTP(w, r.WithContext(logs.With(r.Context(), log, paths...)))
+			ctx := logs.Start(r.Context(), log, r.Header.Get(logs.TraceparentHeader), paths...)
+			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 }
