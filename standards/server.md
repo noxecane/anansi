@@ -67,8 +67,9 @@ func Load() (Env, error) {
 ## main.go
 
 `anansi`, `loki`, `logs`, `sessions` and `tokens` are `github.com/noxecane/anansi/...`; `redis`
-is `github.com/redis/go-redis/v9`; `chi` is `github.com/go-chi/chi/v5`. `stack` is in
-middleware.md and `pages` in web.md; `health` is the app's own handler (see below).
+is `github.com/redis/go-redis/v9`; `chi` is `github.com/go-chi/chi/v5` and `middleware` is
+`github.com/go-chi/chi/v5/middleware`. `stack` is in middleware.md and `pages` in web.md;
+`health` is the app's own handler (see below).
 
 ```go
 func main() {
@@ -107,12 +108,14 @@ func main() {
 	})
 
 	router := chi.NewRouter()
-	stack(router, env, log, sessionManager) // middleware.md
-	pages.Routes(router, db, rdb)           // web.md
+	// probes and static files skip the logged stack (see below)
 	router.Get("/health", health(db, rdb))
-
-	// static files (web.md)
-	router.Handle("/public/*", http.StripPrefix("/public/", http.FileServer(http.Dir("public"))))
+	router.With(middleware.Compress(5)).
+		Handle("/public/*", http.StripPrefix("/public/", http.FileServer(http.Dir("public"))))
+	router.Group(func(app chi.Router) {
+		stack(app, env, log, sessionManager) // middleware.md
+		pages.Routes(app, db, rdb)           // web.md
+	})
 
 	server := &http.Server{
 		Addr:              fmt.Sprintf(":%d", env.Port),
@@ -158,7 +161,15 @@ func main() {
 - **`ReadHeaderTimeout` is set.** Without it a client can hold a connection open forever by
   sending headers slowly.
 - **`/health` checks what the app can't work without** (database, Redis) and answers 200 or
-  503, nothing more: no user, no page.
+  503, nothing more: no user, no page. Its checks use `r.Context()`, which `net/http`
+  cancels when the prober gives up and closes the connection, so the prober's timeout
+  (`timeout_seconds` in the app spec) is the deadline.
+- **Probes and static files sit outside the stack.** A load balancer checks `/health`
+  every few seconds and every page pulls several assets; through `requests.Log` each of
+  those requests writes two lines, burying the ones that matter. They skip Recoverer and
+  Timeout too, which neither needs: `net/http` recovers a panic itself, logging it and
+  closing the connection. Pages stay inside the group and are logged, the 404 page
+  included: chi runs a `NotFound` registered on the group through the group's middleware.
 - **Background jobs run in the same process** under the same `ctx`, so they stop with the
   server. Each run of a job starts its own trace, so its lines share a `trace_id`:
   `ctx := logs.Start(ctx, log.With().Str("job", "nightly-sync").Logger(), "", paths...)`.
