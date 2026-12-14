@@ -17,13 +17,15 @@ internal/web/pages/input.go     decode, problems: read query strings and forms i
 public/                         css/, js/ (htmx.min.js included), images, served as they are
 ```
 
-Run `templ generate` after editing a `.templ` file and commit the generated `_templ.go`
-files, so the app builds without the templ tool. Air runs it before every build in dev:
+Run `go tool templ generate` after editing a `.templ` file and commit the generated `_templ.go`
+files, so the app builds without the templ tool. templ is pinned in `go.mod` as a tool
+([ci.md](ci.md)), so every laptop and CI generate the same files. Air runs it before every
+build in dev:
 
 ```toml
 # .air.toml
 [build]
-pre_cmd = ["templ generate"]
+pre_cmd = ["go tool templ generate"]
 cmd = "go build -o ./bin/server ./cmd/server"
 bin = "./bin/server"
 include_ext = ["go", "templ", "css", "js", "sql"]

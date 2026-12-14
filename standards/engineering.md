@@ -20,7 +20,7 @@ it gets written.
 | Interactivity | [HTMX](https://htmx.org), plus a little plain JavaScript |
 | Sessions and short-lived state | Redis |
 | Logs | stdout and Grafana Loki (`loki`) |
-| Dev reload | [Air](https://github.com/air-verse/air), running `templ generate` before each build |
+| Dev reload | [Air](https://github.com/air-verse/air), running `go tool templ generate` before each build |
 
 ## Layout
 

@@ -32,6 +32,7 @@ Read them in this order when starting an app.
 3. [Middleware](middleware.md): what wraps every request, in what order, and why.
 4. [Web pages](web.md): server-rendered pages with Templ and HTMX, error pages, static files.
 5. [Database](database.md): Postgres, migrations, and tests against a real database.
+6. [CI](ci.md): the checks every pull request runs, and the test config they share.
 
 Optional, when the app runs on DigitalOcean App Platform: [Deploy](deploy.md), the Dockerfile and
 the committed app spec.
