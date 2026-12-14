@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.23.1
+
+- **v1.0.0-rc1 to rc4 are retracted.** They were never released, but the Go proxy still
+  lists them; `go get @master` named builds after them. Their tags are deleted.
+- **The standards cover a new app's first steps:** tests and CI config ([ci.md](standards/ci.md)),
+  `Load` with an optional file, an empty `sql/`, a 404 handler, toast.js, and an app without
+  sign-in. Docs only; no API changes.
+
 ## v0.23.0
 
 Most of v0.22's API is removed or reshaped. Routine app code (config, static files, cookies,
