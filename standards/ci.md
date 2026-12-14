@@ -19,29 +19,6 @@ match the templ library in `go.mod`, which is why the first line pins the versio
 already has (`go get` without a version would upgrade it): a different version generates
 different `_templ.go` files, and the check below fails for the wrong reason.
 
-## `.env.test`
-
-Committed, and the only place test config lives. Tests read it locally and in CI alike, so a
-new required variable fails in both until it's added here.
-
-```sh
-APP_ENV=test
-NAME=<app>
-PORT=8080
-
-POSTGRES_HOST=localhost
-POSTGRES_USER=<app>_test
-POSTGRES_PASSWORD=<app>_test
-POSTGRES_DATABASE=<app>_test
-POSTGRES_SSL_MODE=disable
-
-REDIS_HOST=localhost
-REDIS_DB=1
-```
-
-Locally, create that role and database once; CI's service containers below are created with
-the same values.
-
 ## `.github/workflows/ci.yml`
 
 ```yaml
@@ -54,13 +31,24 @@ jobs:
   check:
     runs-on: ubuntu-latest
 
+    env:
+      APP_ENV: test
+      NAME: <app>
+      PORT: 8080
+      POSTGRES_HOST: localhost
+      POSTGRES_USER: ci
+      POSTGRES_PASSWORD: ci
+      POSTGRES_DATABASE: ci
+      POSTGRES_SSL_MODE: disable
+      REDIS_HOST: localhost
+
     services:
       postgres:
         image: postgres:17 # the major version production runs
         env:
-          POSTGRES_USER: <app>_test
-          POSTGRES_PASSWORD: <app>_test
-          POSTGRES_DB: <app>_test
+          POSTGRES_USER: ci # the same as the env above: services can't read it
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: ci
         ports:
           - 5432:5432
         options: >-
@@ -109,8 +97,9 @@ jobs:
 - **Pull requests only.** CI exists to stop a bad merge; `master` is built by App Platform.
 - **Go's version comes from `go.mod`** (`go-version-file`), never a number in the workflow,
   so CI can't drift from the module.
-- **The workflow sets no env.** Config is `.env.test`'s; the service containers repeat its
-  Postgres credentials, and nothing else.
+- **CI is its own environment, and its env lives in the workflow,** beside the containers
+  it runs. Locally, tests read your `.env` (server.md's `LoadTest`); CI has no `.env`, so a
+  new required variable is added here as well as to `.env.example`.
 - **No secrets.** CI needs none: it talks only to its own containers.
 - **`git status`, not `git diff`, checks the generated files.** A new page's `_templ.go` is
   untracked, and `git diff` doesn't see untracked files.

@@ -53,6 +53,8 @@ anansi's.
   in every logged JSON body, request and response, at any depth. The `Authorization`,
   `Proxy-Authorization`, `Cookie` and `Set-Cookie` headers and every query value are
   fingerprinted without being named; body fields are only redacted if named here.
+- **No sign-in yet, no `Receive`.** `Receive` needs a user type and a sessions manager. An
+  app without sign-in leaves both out, and adds them with its first signed-in page.
 - **Service tokens only when other services call you.** With no `Scheme` in
   `ReceiveConfig`, `Receive` reads users only. A service that takes calls from others adds
   `Scheme` and `Keys` (see anansi's README, Service tokens).

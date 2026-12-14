@@ -112,7 +112,9 @@ func RedisOptions(env Env) *redis.Options {
 
 Add the dependencies with `go get github.com/jackc/pgx/v5@latest github.com/uptrace/bun
 github.com/golang-migrate/migrate/v4`, then `go mod tidy` for the rest. Migration files are
-`sql/0001_<name>.up.sql` (and `.down.sql`), applied in order, each once.
+`sql/0001_<name>.up.sql` (and `.down.sql`), applied in order, each once. golang-migrate fails
+on an empty `sql/`, so an app with no tables yet starts with a placeholder,
+`sql/0001_init.up.sql` holding `SELECT 1;`, and its first table replaces that statement.
 
 ## Domain rules the database enforces
 
@@ -180,10 +182,9 @@ The page turns `ErrEmailTaken` into a message for the visitor ([web.md](web.md))
 
 ## Tests
 
-- **Against a real Postgres and Redis**, never mocks. A test helper loads the same `Env`
-  from a `.env.test` pointing at a test database. A test that can't reach it fails.
+- **Against a real Postgres and Redis**, never mocks: your local ones, through
+  `config.LoadTest` ([server.md](server.md)), and CI's own ([ci.md](ci.md)). A test that
+  can't reach them fails.
 - **Each test creates what it needs and removes it**, using keys and ids no other test uses.
   Never truncate tables or flush Redis: test packages run in parallel against the same
   database, and a flush in one deletes another's data mid-test.
-- **Point tests at their own database** (a separate Postgres database, a separate Redis db
-  number), never the one you develop against.
