@@ -27,7 +27,7 @@ They say how this app is built; anansi's README says what its packages do.
 
 Read them in this order when starting an app.
 
-1. [Engineering](engineering.md): the stack, how code is laid out, tests, comments, commits.
+1. [Engineering](engineering.md): the stack, how code is laid out, tests, comments.
 2. [Server](server.md): `main.go` from config to graceful shutdown.
 3. [Middleware](middleware.md): what wraps every request, in what order, and why.
 4. [Web pages](web.md): server-rendered pages with Templ and HTMX, error pages, static files.

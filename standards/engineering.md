@@ -55,8 +55,7 @@ sandbox/                  scratch work, kept out of git
 ## Tests
 
 - **Never mock the database.** Database tests run against a real Postgres (and Redis).
-  Mocks drift from production. Tests skip cleanly when no database is configured, so a
-  fresh clone still builds.
+  Mocks drift from production.
 - **Handler tests use `httptest` against the real router and a real database**, asserting
   on the HTML a browser would get. It's the repeatable form of clicking around.
 - **Only genuinely external services are faked**, and only at the HTTP boundary: payment
@@ -76,13 +75,3 @@ restating a design document. If a rule lives in a doc, point at the doc once.
 
 The same test applies to commit messages and reports: say what a reader needs and can't
 infer.
-
-## Working practice
-
-- **Design before implementation.** A system is designed and agreed in the app's
-  `docs/designs/` before it's built, so a change can be reviewed against a document instead
-  of reverse-engineered from code.
-- **Commits are grouped by the problem solved**, not by layer: schema, service, handler
-  and tests together. Subject in the imperative, about fifty characters; the body explains
-  the problem, not the diff.
-- **Customer-facing copy is never invented.** It comes from the design or the owner.

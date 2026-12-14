@@ -2,8 +2,7 @@
 
 Pages are rendered on the server with [Templ](https://templ.guide), and everything
 meaningful is in the first response. [HTMX](https://htmx.org) and a little plain
-JavaScript only enhance it: steppers, sheets, toasts. Page handlers answer with HTML,
-never JSON.
+JavaScript only enhance it: steppers, sheets, toasts.
 
 ## Where things live
 
@@ -320,23 +319,25 @@ templ emailField(data SignupData) {
 ## Choices that matter
 
 - **Mobile first.** Every component is designed for the small screen first.
+- **Customer-facing copy is never invented.** It comes from the owner.
 - **Handlers panic `api.Err` for anything they can't recover from.** `RecovererHTML` logs
   it and calls `ErrorPage`. `Message` is what the visitor reads, so write it for them; the
   cause goes in `Err`, which is logged and never shown. Any other panic reaches
   `ErrorPage` with only the status text (500, or 504 when the request's deadline passed).
-- **The error page uses the standalone layout.** What failed may be the database the full
-  layout needs (the signed-in user, counts in the header); the error page must still
-  render. If it panics anyway, the visitor gets the plain answer `Recoverer` would give
-  (JSON for an `api.Err`, plain text otherwise) rather than nothing.
+- **The error page renders whatever has failed.** Every panic reaches it, an `api.Err` of
+  any status included, 404s too. It's often shown because something broke, and
+  that may be the database, Redis or a component the full layout needs (the signed-in
+  user, counts in the header). So it depends on none of them: the standalone layout, no
+  queries, no lookups. If it panics anyway, the visitor gets the plain answer `Recoverer`
+  would give (JSON for an `api.Err`, plain text otherwise) rather than nothing.
 - **HTMX doesn't swap error responses.** By default a 4xx or 5xx body is ignored, so an
   HTMX request reports a failure as a toast (`ErrorPage` does this), never as a page.
 - **A missing page is a 404 page.** Register it with `router.NotFound(...)`; a handler that
   finds nothing for an id panics `api.Err{Code: http.StatusNotFound, …}`.
-- **Forms work without JavaScript.** A form posts, then redirects (303) to the page that
-  shows the result, so a reload doesn't post again. HTMX may enhance it; it mustn't be
-  required.
-- **HTMX is served from `public/js`,** not a CDN: the page works when a CDN is down, and the
-  version is the one the app was built and tested with.
+- **Forms are good without JavaScript.** A form posts, then redirects (303) to the page that
+  shows the result, so a reload doesn't post again. JavaScript may add what only it can
+  (autocomplete, say), but not validation: the server checks, and HTML's own attributes
+  are courtesy enough.
 - **Static files** are served from `public/` under `/public/` by the standard library, outside
   the logged stack so assets don't fill the logs ([server.md](server.md)):
   `router.With(middleware.Compress(5)).Handle("/public/*", http.StripPrefix("/public/", http.FileServer(http.Dir("public"))))`.

@@ -177,14 +177,11 @@ The page turns `ErrEmailTaken` into a message for the visitor ([web.md](web.md))
   boot.
 - **Flat structs, explicit joins.** No Bun relations: a joined field comes back as a column
   alias on a one-level struct (see engineering.md).
-- **The SQL is the schema's documentation.** Constraints, foreign keys and checks go in the
-  database, not only in Go.
 
 ## Tests
 
 - **Against a real Postgres and Redis**, never mocks. A test helper loads the same `Env`
-  from a `.env.test` pointing at a test database, and calls `t.Skip` when `POSTGRES_HOST`
-  isn't set, so a fresh clone still builds and tests.
+  from a `.env.test` pointing at a test database. A test that can't reach it fails.
 - **Each test creates what it needs and removes it**, using keys and ids no other test uses.
   Never truncate tables or flush Redis: test packages run in parallel against the same
   database, and a flush in one deletes another's data mid-test.
