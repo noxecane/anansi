@@ -2,6 +2,9 @@ module github.com/noxecane/anansi
 
 go 1.25.0
 
+// Pre-releases from 2020-21, never released; their tags are deleted.
+retract [v1.0.0-rc1, v1.0.0-rc4]
+
 require (
 	github.com/go-chi/chi/v5 v5.4.0
 	github.com/go-jose/go-jose/v3 v3.0.5
