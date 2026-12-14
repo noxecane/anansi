@@ -7,8 +7,9 @@ this shape.
 ## Config
 
 One `Env` struct in `internal/config/env.go` holds every environment variable the app
-reads, so there's one place to look. `Load` reads `.env` when there is one, then the
-environment, into it.
+reads, so there's one place to look. `Load` reads `.env` (or the file it's given) when there
+is one, then the environment, into it. Tests use `LoadTest`, which finds the repo's
+`.env` from any package; CI sets the environment instead ([ci.md](ci.md)).
 
 ```go
 package config
@@ -16,6 +17,8 @@ package config
 import (
 	"errors"
 	"io/fs"
+	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/joho/godotenv"
@@ -46,15 +49,24 @@ type Env struct {
 	SessionTimeout time.Duration `default:"720h" split_words:"true"`
 }
 
-// Load reads .env, if there is one, then the environment, into an Env.
-func Load() (Env, error) {
-	if err := godotenv.Load(); err != nil && !errors.Is(err, fs.ErrNotExist) {
+// Load reads an env file, if there is one, then the environment, into an Env. The
+// file is .env unless another is given. A variable already set in the environment
+// wins over the file.
+func Load(file ...string) (Env, error) {
+	if err := godotenv.Load(file...); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return Env{}, err
 	}
 
 	var env Env
 	err := envconfig.Process("", &env)
 	return env, err
+}
+
+// LoadTest is Load for tests: .env at the repo root, found from this source file's
+// path, since tests run from their package's directory.
+func LoadTest() (Env, error) {
+	_, file, _, _ := runtime.Caller(0) // internal/config/env.go
+	return Load(filepath.Join(filepath.Dir(file), "..", "..", ".env"))
 }
 ```
 

@@ -14,7 +14,7 @@ internal/web/pages/home.go      a handler…
 internal/web/pages/home.templ   …and its page, side by side
 internal/web/pages/render.go    render, ErrorPage, toast
 internal/web/pages/input.go     decode, problems: read query strings and forms into structs, and check them
-public/                         css/, js/ (htmx.min.js included), images, served as they are
+public/                         css/, js/ (htmx.min.js and toast.js), images, served as they are
 ```
 
 Run `go tool templ generate` after editing a `.templ` file and commit the generated `_templ.go`
@@ -66,6 +66,27 @@ templ Home(data HomeData) {
 }
 ```
 
+## The route map
+
+`internal/web/pages/routes.go` holds every route, the 404 page included:
+
+```go
+// Routes is the whole route map. server.md mounts it inside the middleware stack, so
+// every route here, NotFound included, is logged and recovered.
+func Routes(router chi.Router, db *bun.DB, rdb *redis.Client) {
+	catalogue := games.NewService(db)
+
+	router.Get("/games", GamesPage(catalogue))
+
+	router.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		panic(api.Err{Code: http.StatusNotFound, Message: "We couldn't find that page."})
+	})
+}
+```
+
+A missing page panics like any other failure, so `ErrorPage` shows it: a 404 page, or a
+toast for an HTMX request.
+
 ## render, ErrorPage, toast
 
 `internal/web/pages/render.go`, in every app:
@@ -108,6 +129,63 @@ Wire `ErrorPage` into the middleware stack with `api.RecovererHTML(env.AppEnv, p
 ([middleware.md](middleware.md)). It only calls `ErrorPage` for requests that want HTML
 (`Accept: text/html` or `HX-Request: true`); anything else, such as API routes on the same
 router, still gets JSON.
+
+## toast.js
+
+`public/js/toast.js` shows one message at a time at the top of the page. It's shown two
+ways: an HTMX response whose `HX-Trigger` carries `toast` (what `toast` above sets), or a
+page that loads with `data-toast` on `<body>`, for a full page load with something brief
+to say (a form that redirected after a failed payment, say).
+
+```js
+(function () {
+	var timer;
+
+	function show(message) {
+		if (!message) return;
+
+		var el = document.getElementById("toast");
+		if (!el) {
+			el = document.createElement("div");
+			el.id = "toast";
+			el.className = "toast";
+			el.setAttribute("role", "status");
+			document.body.appendChild(el);
+		}
+
+		el.textContent = message;
+		el.classList.add("show");
+		clearTimeout(timer);
+		timer = setTimeout(function () {
+			el.classList.remove("show");
+		}, 4200);
+	}
+
+	window.toast = show;
+
+	document.body.addEventListener("toast", function (evt) {
+		show(evt.detail && evt.detail.message);
+	});
+
+	show(document.body.dataset.toast);
+})();
+```
+
+Load it in the layout's `<head>` with `defer`, so it runs once `<body>` exists:
+
+```templ
+<script src="/public/js/toast.js" defer></script>
+```
+
+Its CSS, with your own colours:
+
+```css
+.toast { position: fixed; left: 50%; top: 24px; z-index: 120; transform: translate(-50%, -20px); opacity: 0; pointer-events: none; background: #222; color: #fff; padding: 15px 22px; border-radius: 8px; transition: .35s ease; }
+.toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+```
+
+- **`role="status"`** has screen readers announce the message without moving focus.
+- **The message is set as text,** never HTML, so a message can't inject markup.
 
 ## Reading input
 
@@ -334,8 +412,8 @@ templ emailField(data SignupData) {
   would give (JSON for an `api.Err`, plain text otherwise) rather than nothing.
 - **HTMX doesn't swap error responses.** By default a 4xx or 5xx body is ignored, so an
   HTMX request reports a failure as a toast (`ErrorPage` does this), never as a page.
-- **A missing page is a 404 page.** Register it with `router.NotFound(...)`; a handler that
-  finds nothing for an id panics `api.Err{Code: http.StatusNotFound, …}`.
+- **A missing page is a 404 page.** `routes.go` registers it with `router.NotFound`; a
+  handler that finds nothing for an id panics `api.Err{Code: http.StatusNotFound, …}` too.
 - **Forms are good without JavaScript.** A form posts, then redirects (303) to the page that
   shows the result, so a reload doesn't post again. JavaScript may add what only it can
   (autocomplete, say), but not validation: the server checks, and HTML's own attributes
